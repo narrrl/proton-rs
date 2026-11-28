@@ -4,6 +4,28 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## proton-media-rs [0.2.1] - Unreleased
+
+### Added
+
+- `stream::READAHEAD_IN_FLIGHT` (2): the most prefetches one stream runs at
+  once.
+
+### Changed
+
+- `RangeStream` read-ahead stays behind the reads a viewer waits on:
+  - At most two prefetches run at once, nearest block first, and each read
+    tops the window up. Before, the whole window started together and split
+    the connection between the block needed next and the ones needed last.
+  - It starts only once the reader has read on past the block it opened or
+    seeked into. Opening a file reads the head, jumps to the index at the tail
+    and jumps back, and a prefetch from each of those reads competed with the
+    next one.
+  - A seek keeps the prefetches inside the window it lands in, so a skip
+    forward onto a block already on its way waits for it instead of aborting
+    it and fetching it again. The rest are cancelled as before.
+  - A read no longer queues a second prefetch of a block already in flight.
+
 ## proton-gallery-app-rs [0.1.2] - Unreleased
 
 ### Added

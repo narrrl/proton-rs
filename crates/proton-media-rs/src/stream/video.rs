@@ -21,11 +21,24 @@
 //! bandwidth the seek needs.
 //!
 //! So a read that is not a continuation of the previous one cancels every
-//! outstanding prefetch before it fetches anything. Read-ahead resumes from
-//! wherever the seek settles. What is thrown away is speculative by definition;
-//! what is protected is the only latency the viewer can feel.
+//! outstanding prefetch outside the window it lands in before it fetches
+//! anything. Read-ahead resumes from wherever the seek settles. What is thrown
+//! away is speculative by definition; what is protected is the only latency the
+//! viewer can feel.
+//!
+//! Three more rules keep speculation behind the reads a viewer waits on:
+//!
+//! * At most [`READAHEAD_IN_FLIGHT`] prefetches run at once, nearest block
+//!   first. Starting the whole window together split the connection between
+//!   the block needed next and the ones needed last.
+//! * Read-ahead starts only once the reader has read on past the block where it
+//!   opened or seeked. Opening a file is a read of the head, a jump to the
+//!   index at the tail and a jump back; prefetching from each of those reads
+//!   competed with the next one.
+//! * A seek that lands inside the window keeps the prefetch already fetching
+//!   the block it landed on, instead of aborting it and fetching it again.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::stream::{self, StreamExt, TryStreamExt};
@@ -78,6 +91,13 @@ pub const COPY_BLOCKS_IN_FLIGHT: usize = 4;
 /// buys.
 const SEQUENTIAL_SLACK: u64 = 4 * 1024 * 1024;
 
+/// Most prefetches of one stream running at once, whatever the window.
+///
+/// Two: one block arriving while the next is requested, which is what hides a
+/// round trip. More shares the connection between blocks the reader needs in
+/// order, so the nearest one arrives later.
+pub const READAHEAD_IN_FLIGHT: usize = 2;
+
 /// What a stream did, for the benchmark and the settings screen.
 #[derive(Debug, Clone, Copy)]
 pub struct StreamStats {
@@ -120,9 +140,12 @@ struct Inner<K: FileKey> {
     /// unbounded pile of prefetches.
     readahead_slots: Arc<Semaphore>,
     /// Live prefetches, so a seek can cancel them. See the module note.
-    readahead_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    readahead_tasks: Mutex<Vec<Prefetch>>,
     /// Plaintext offset just past the previous read, for seek detection.
     last_end: AtomicU64,
+    /// The block the current run of continuous reads began in: the open, or
+    /// the last seek. Read-ahead waits until the reader is past it.
+    run_start: AtomicUsize,
     fetched_blocks: AtomicU64,
     fetched_bytes: AtomicU64,
     readahead_started: AtomicU64,
@@ -176,9 +199,10 @@ impl<K: FileKey> RangeStream<K> {
                 fill_disk,
                 flight: Arc::new(SingleFlight::new()),
                 readahead,
-                readahead_slots: Arc::new(Semaphore::new(readahead.max(1))),
+                readahead_slots: Arc::new(Semaphore::new(readahead.clamp(1, READAHEAD_IN_FLIGHT))),
                 readahead_tasks: Mutex::new(Vec::new()),
                 last_end: AtomicU64::new(0),
+                run_start: AtomicUsize::new(0),
                 fetched_blocks: AtomicU64::new(0),
                 fetched_bytes: AtomicU64::new(0),
                 readahead_started: AtomicU64::new(0),
@@ -285,13 +309,17 @@ impl<K: FileKey> RangeStream<K> {
         // Before anything is fetched: a seek must not queue behind the
         // speculation it just invalidated. See the module note — this is worth
         // roughly 5x on worst-case seek latency.
+        let wanted = inner.map.blocks_in(offset, end);
         let previous_end = inner.last_end.swap(end, Ordering::Relaxed);
         if !is_continuation(offset, previous_end) {
             inner.seeks.fetch_add(1, Ordering::Relaxed);
-            self.cancel_read_ahead();
+            inner.run_start.store(wanted.start, Ordering::Relaxed);
+            // What the seek lands on, and the window after it, may already be
+            // on its way; everything else is for the place the viewer left.
+            let keep = wanted.start..wanted.start.saturating_add(inner.readahead.max(1));
+            inner.cancel_read_ahead_outside(keep);
         }
 
-        let wanted = inner.map.blocks_in(offset, end);
         // Taken by value: a closure borrowing from the range would give each
         // fetch future a higher-ranked lifetime, which `tokio::spawn` rejects in
         // callers with "implementation of `FnOnce` is not general enough".
@@ -393,10 +421,11 @@ impl<K: FileKey> RangeStream<K> {
     /// stream nobody is reading any more should not keep spending a phone's
     /// data plan, which is what [`super::StreamSource::close`] uses this for.
     pub fn cancel_read_ahead(&self) {
-        self.inner.cancel_read_ahead();
+        self.inner.cancel_read_ahead_outside(0..0);
     }
 
-    /// Queue the next few blocks after `from`.
+    /// Queue the next few blocks after `from`, nearest first, at most
+    /// [`READAHEAD_IN_FLIGHT`] at a time. Each read tops the window up again.
     ///
     /// Detached and best-effort by design: a prefetch that fails, or that never
     /// gets a slot, costs the next demand read a round-trip and nothing else.
@@ -407,16 +436,28 @@ impl<K: FileKey> RangeStream<K> {
         if inner.readahead == 0 {
             return;
         }
+        // Still in the block the run began in: an open or a seek that may be
+        // followed by another jump straight away. See the module note.
+        if from.saturating_sub(1) <= inner.run_start.load(Ordering::Relaxed) {
+            return;
+        }
 
         let revision = inner.blocks.revision_id();
         let upto = (from + inner.readahead).min(inner.map.len());
+        let mut tasks = inner.tasks();
+        // Finished handles are dead weight; drop them while we are here so the
+        // list stays the size of what is in flight.
+        tasks.retain(|prefetch| !prefetch.task.is_finished());
         for index in from..upto {
+            if tasks.iter().any(|prefetch| prefetch.index == index) {
+                continue;
+            }
             let key = BlockKey::new(&inner.file, revision, index);
             if inner.ring.contains(&key) {
                 continue;
             }
             let Ok(slot) = Arc::clone(&inner.readahead_slots).try_acquire_owned() else {
-                // Already as far ahead as this stream is allowed to run.
+                // As many in flight as this stream is allowed.
                 return;
             };
 
@@ -433,12 +474,7 @@ impl<K: FileKey> RangeStream<K> {
                     tracing::debug!(index, error = %e, "read-ahead block failed");
                 }
             });
-
-            let mut tasks = inner.tasks();
-            // Finished handles are dead weight; drop them while we are here so
-            // the list stays the size of the read-ahead window.
-            tasks.retain(|task| !task.is_finished());
-            tasks.push(task);
+            tasks.push(Prefetch { index, task });
         }
     }
 }
@@ -472,22 +508,33 @@ fn is_continuation(offset: u64, previous_end: u64) -> bool {
         && offset <= previous_end.saturating_add(SEQUENTIAL_SLACK)
 }
 
+/// One prefetch in flight, and the block it fetches.
+struct Prefetch {
+    index: usize,
+    task: tokio::task::JoinHandle<()>,
+}
+
 impl<K: FileKey> Inner<K> {
-    fn tasks(&self) -> std::sync::MutexGuard<'_, Vec<tokio::task::JoinHandle<()>>> {
+    fn tasks(&self) -> std::sync::MutexGuard<'_, Vec<Prefetch>> {
         self.readahead_tasks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn cancel_read_ahead(&self) {
-        let tasks = std::mem::take(&mut *self.tasks());
+    /// Abort every prefetch of a block outside `keep`.
+    fn cancel_read_ahead_outside(&self, keep: std::ops::Range<usize>) {
         let mut cancelled = 0_u64;
-        for task in tasks {
-            if !task.is_finished() {
-                task.abort();
-                cancelled += 1;
+        self.tasks().retain(|prefetch| {
+            if prefetch.task.is_finished() {
+                return false;
             }
-        }
+            if keep.contains(&prefetch.index) {
+                return true;
+            }
+            prefetch.task.abort();
+            cancelled += 1;
+            false
+        });
         if cancelled > 0 {
             self.readahead_cancelled
                 .fetch_add(cancelled, Ordering::Relaxed);
@@ -507,8 +554,8 @@ impl<K: FileKey> Inner<K> {
 /// block it is fetching. That block is the residue; the window behind it is not.
 impl<K: FileKey> Drop for Inner<K> {
     fn drop(&mut self) {
-        for task in std::mem::take(&mut *self.tasks()) {
-            task.abort();
+        for prefetch in std::mem::take(&mut *self.tasks()) {
+            prefetch.task.abort();
         }
     }
 }
@@ -737,6 +784,18 @@ mod tests {
         assert!(stream.stats().ring.hits >= 2);
     }
 
+    /// Wait for detached prefetches until `fake` has made `count` fetches.
+    async fn settle(fake: &Fake, count: usize) {
+        for _ in 0..100 {
+            if fake.fetches() >= count {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // And a little longer, for any fetch that should not happen.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
     /// Read-ahead exists so the demuxer's *next* read is already resident.
     #[tokio::test]
     async fn read_ahead_pulls_the_following_blocks() {
@@ -744,37 +803,101 @@ mod tests {
         let stream = stream_over(Arc::clone(&fake), 3);
 
         stream.read_range(0, 100).await.unwrap();
-        // Detached tasks; give them a chance to run.
-        for _ in 0..50 {
-            if fake.fetches() >= 4 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        stream.read_range(1000, 100).await.unwrap();
+        settle(&fake, 4).await;
 
         for index in 0..4 {
             assert_eq!(fake.fetches_of(index), 1, "block {index} not read ahead");
         }
-        assert_eq!(fake.fetches_of(4), 0, "read-ahead ran past its window");
+        assert_eq!(fake.fetches_of(4), 0, "more than two prefetches at once");
 
-        // And the next read is served from what read-ahead already pulled.
+        // The next read is served from what read-ahead pulled, and tops the
+        // window up to three blocks past it.
         assert_eq!(
-            stream.read_range(1000, 50).await.unwrap(),
-            expected(1000, 50)
+            stream.read_range(2000, 50).await.unwrap(),
+            expected(2000, 50)
         );
-        assert_eq!(fake.fetches_of(1), 1, "read-ahead's block was refetched");
+        assert_eq!(fake.fetches_of(2), 1, "read-ahead's block was refetched");
+        settle(&fake, 6).await;
+        assert_eq!(fake.fetches_of(5), 1, "the window was not topped up");
+        assert_eq!(fake.fetches_of(6), 0, "read-ahead ran past its window");
+    }
+
+    /// Opening a file reads the head, jumps to the index at the tail and jumps
+    /// back. A prefetch from either of the first two reads competes with the
+    /// next one, so nothing is fetched ahead until the reader moves on.
+    #[tokio::test]
+    async fn read_ahead_waits_until_the_reader_leaves_the_block_it_started_in() {
+        let fake = Fake::new(&[1000; 10]);
+        let stream = stream_over(Arc::clone(&fake), 4);
+
+        stream.read_range(0, 100).await.unwrap();
+        stream.read_range(500, 100).await.unwrap();
+        stream.read_range(9_500, 100).await.unwrap();
+        settle(&fake, 3).await;
+        assert_eq!(fake.fetches(), 2, "read ahead from the open or the index");
+
+        // Back at the head, then on into the next block: now it reads ahead.
+        stream.read_range(0, 100).await.unwrap();
+        stream.read_range(1000, 100).await.unwrap();
+        settle(&fake, 5).await;
+        assert_eq!(fake.fetches_of(2), 1);
+    }
+
+    /// A deep window does not start all at once: the nearest blocks arrive
+    /// first, and the rest follow as reads top it up.
+    #[tokio::test]
+    async fn at_most_two_prefetches_run_at_once() {
+        let fake = Fake::slow(&[1000; 20], std::time::Duration::from_millis(100));
+        let stream = stream_over(Arc::clone(&fake), 8);
+
+        stream.read_range(0, 100).await.unwrap();
+        stream.read_range(1000, 100).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert_eq!(stream.stats().readahead_blocks, READAHEAD_IN_FLIGHT as u64);
+        // And a read meanwhile does not queue the same blocks again.
+        stream.read_range(1500, 100).await.unwrap();
+        assert_eq!(stream.stats().readahead_blocks, READAHEAD_IN_FLIGHT as u64);
+    }
+
+    /// A skip forward that lands on a block already being prefetched waits for
+    /// that fetch instead of aborting it and starting over.
+    #[tokio::test]
+    async fn a_seek_into_the_window_keeps_the_prefetch_it_lands_on() {
+        const BLOCK: u64 = 5 * 1024 * 1024;
+        let fake = Fake::slow(&[BLOCK; 12], std::time::Duration::from_millis(150));
+        let stream = stream_over(Arc::clone(&fake), 4);
+
+        // Into block 1 in steps inside the slack, so none of them is a seek.
+        stream.read_range(0, 100).await.unwrap();
+        stream.read_range(4 * 1024 * 1024, 100).await.unwrap();
+        stream.read_range(BLOCK + 100, 100).await.unwrap();
+        // Prefetches of blocks 2 and 3 are in flight against a slow source.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // More than the slack away, so a seek; into block 3.
+        assert_eq!(
+            stream.read_range(3 * BLOCK, 64).await.unwrap(),
+            expected(3 * BLOCK, 64)
+        );
+        let stats = stream.stats();
+        assert_eq!(stats.seeks, 1);
+        assert_eq!(fake.fetches_of(3), 1, "the landing block was fetched twice");
+        // Block 2, behind where the seek landed, is dropped; block 3 is kept.
+        assert_eq!(stats.readahead_cancelled, 1);
     }
 
     /// Read-ahead must stop at EOF rather than fetching blocks that do not
     /// exist.
     #[tokio::test]
     async fn read_ahead_stops_at_the_end_of_the_file() {
-        let fake = Fake::new(&[1000, 1000]);
+        let fake = Fake::new(&[1000, 1000, 1000]);
         let stream = stream_over(Arc::clone(&fake), 8);
 
         stream.read_range(0, 10).await.unwrap();
+        stream.read_range(1000, 10).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(fake.fetches(), 2, "fetched past the last block");
+        assert_eq!(fake.fetches(), 3, "fetched past the last block");
     }
 
     /// The collision read-ahead makes inevitable: the demand read wants the
@@ -941,7 +1064,8 @@ mod tests {
         let stream = stream_over(Arc::clone(&fake), 4);
 
         stream.read_range(0, 1_000).await.unwrap();
-        // Prefetches for blocks 1..5 are now in flight against a slow source.
+        stream.read_range(1024 * 1024, 1_000).await.unwrap();
+        // Prefetches of the next blocks are now in flight against a slow source.
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(stream.stats().readahead_blocks > 0, "nothing to cancel");
 
@@ -966,6 +1090,7 @@ mod tests {
         let stream = stream_over(Arc::clone(&fake), 4);
 
         stream.read_range(0, 1_000).await.unwrap();
+        stream.read_range(1024 * 1024, 1_000).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(stream.stats().readahead_blocks > 0, "nothing to cancel");
         let started = fake.fetches();

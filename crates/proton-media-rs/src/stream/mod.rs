@@ -37,7 +37,9 @@ pub use file::FileBlocks;
 pub use open::{RevisionOpener, StreamConfig, StreamSource};
 pub use ring::{DEFAULT_RING_BYTES, RingStats};
 pub use source::{BlockSource, MemoryBlocks, SharedBlocks};
-pub use video::{COPY_BLOCKS_IN_FLIGHT, DEFAULT_READAHEAD_BLOCKS, RangeStream, StreamStats};
+pub use video::{
+    COPY_BLOCKS_IN_FLIGHT, DEFAULT_READAHEAD_BLOCKS, READAHEAD_IN_FLIGHT, RangeStream, StreamStats,
+};
 
 /// What identifies a file to the stream layer: cheap to clone, hashable, and
 /// displayable as a name that is stable across runs (the disk cache key).
