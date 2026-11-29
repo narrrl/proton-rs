@@ -4,7 +4,7 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
-## proton-media-rs [0.2.1] - Unreleased
+## proton-media-rs [0.2.1] - 2026-11-29
 
 ### Added
 
@@ -26,7 +26,7 @@ follow semantic versioning.
     it and fetching it again. The rest are cancelled as before.
   - A read no longer queues a second prefetch of a block already in flight.
 
-## proton-gallery-app-rs [0.1.2] - Unreleased
+## proton-gallery-app-rs [0.1.2] - 2026-11-28
 
 ### Added
 
@@ -44,7 +44,7 @@ follow semantic versioning.
   drops it. A failed or timed-out request records nothing.
 - Built against `proton-sdk` and `proton-drive-rs` 0.12.9.
 
-## proton-gallery-drive-rs [0.1.4] - Unreleased
+## proton-gallery-drive-rs [0.1.4] - 2026-11-28
 
 ### Added
 
