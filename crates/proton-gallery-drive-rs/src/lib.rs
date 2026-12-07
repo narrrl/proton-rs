@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 
 pub mod auth;
+pub mod connector;
 pub mod galleries;
 pub mod photos;
 

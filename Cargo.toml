@@ -37,8 +37,8 @@ proton-drive-tree-rs = { path = "crates/proton-drive-tree-rs", version = "0.2.0"
 
 # Caret on the SDK, not `=`: any 0.14.x is API-compatible, and an exact pin
 # here would force every app into lockstep with this workspace's lockfile.
-proton-sdk = "0.14"
-proton-drive-rs = "0.14"
+proton-sdk = "0.15.1"
+proton-drive-rs = "0.15.1"
 
 aes-gcm = { version = "0.11", features = ["zeroize"] }
 async-trait = "0.1"
