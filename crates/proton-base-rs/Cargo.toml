@@ -1,12 +1,11 @@
 [package]
 name = "proton-base-rs"
 description = "Plumbing shared by Proton Drive apps: a versioned SQLite migration runner and crash-safe atomic file writes"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 keywords = ["proton", "sqlite", "migrations", "atomic-write"]
 categories = ["database", "filesystem"]

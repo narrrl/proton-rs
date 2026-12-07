@@ -1,12 +1,11 @@
 [package]
 name = "proton-gallery-drive-rs"
 description = "Proton Drive adapter for proton-gallery-rs"
-version = "0.1.4"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 keywords.workspace = true
 categories.workspace = true

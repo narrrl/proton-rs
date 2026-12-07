@@ -1,12 +1,11 @@
 [package]
 name = "proton-auth-rs"
 description = "Credential storage for Proton apps: one secret-store trait, chunking for small OS stores, and a keyring backend that survives Secret Service restarts"
-version = "0.1.2"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 keywords = ["proton", "keyring", "credentials", "secret-service"]
 categories = ["authentication", "os"]
