@@ -4,6 +4,23 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## proton-sdk 0.14 - 2026-12-07
+
+proton-rs 0.2.0, proton-base-rs 0.2.0, proton-gallery-rs 0.2.0,
+proton-gallery-drive-rs 0.2.0, proton-gallery-app-rs 0.2.0, proton-auth-rs
+0.2.0, proton-media-rs 0.3.0 and proton-drive-tree-rs 0.2.0. proton-map-rs is
+unchanged.
+
+### Changed
+
+- Built on proton-sdk and proton-drive-rs 0.14, up from 0.12. Their types are
+  part of these crates' APIs, so an app moves to 0.14 together with them; two
+  SDK versions in one build do not share sessions or clients.
+- rusqlite 0.43, up from 0.41. The suite still links one bundled SQLite, so an
+  app that uses rusqlite itself needs 0.43 too.
+- `homepage` is gone from the manifests: it named the repository, which
+  `repository` already gives.
+
 ## proton-media-rs [0.2.1] - 2026-11-29
 
 ### Added
