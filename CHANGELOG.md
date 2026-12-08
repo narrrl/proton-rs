@@ -4,6 +4,25 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## Self-hosted servers - 2026-12-08
+
+proton-gallery-drive-rs 0.2.1 and proton-gallery-app-rs 0.2.1.
+
+### Added
+
+- Signing in to a self-hosted server that speaks Proton's Drive API, such as
+  Axion: `AuthService::begin_at` and `App::sign_in_at` take the server, and
+  `server::parse` reads an address as a person types it. An empty address or
+  `proton` is Proton.
+- The saved session remembers its server and resumes only there. A Proton
+  session is saved exactly as before; a session saved by 0.2.1 on a
+  self-hosted server does not load in 0.2.0.
+- `AuthService::server` and `App::account_server` name the account's server,
+  `None` for Proton. `client_configuration_for` builds a configuration for
+  one, and a self-hosted account's public links use the server's own origin.
+- A self-hosted server that asks for Proton's human verification fails the
+  sign-in with a message instead of opening Proton's verification page.
+
 ## proton-sdk 0.14 - 2026-12-07
 
 proton-rs 0.2.0, proton-base-rs 0.2.0, proton-gallery-rs 0.2.0,

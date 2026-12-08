@@ -57,14 +57,32 @@ impl App {
         username: String,
         password: zeroize::Zeroizing<String>,
     ) -> Result<AccountState> {
+        self.sign_in_at("", username, password).await
+    }
+
+    /// Sign in on a server typed by the user: empty or `proton` is Proton,
+    /// anything else the base URL of a self-hosted server such as Axion.
+    pub async fn sign_in_at(
+        &self,
+        server: &str,
+        username: String,
+        password: zeroize::Zeroizing<String>,
+    ) -> Result<AccountState> {
+        let server = proton_gallery_drive_rs::server::parse(server)?;
         let _transition = self.transition.lock().await;
         self.ensure_clean()?;
         let before = self.auth.account_id();
         self.auth
-            .begin(username, password.as_bytes().to_vec(), None)
+            .begin_at(server, username, password.as_bytes().to_vec(), None)
             .await?;
         self.after_sign_in(before);
         Ok(self.account_state())
+    }
+
+    /// The self-hosted server the account is on, as a base URL; `None` for
+    /// Proton.
+    pub fn account_server(&self) -> Option<String> {
+        self.auth.server()
     }
 
     pub async fn submit_second_factor(&self, code: String) -> Result<AccountState> {

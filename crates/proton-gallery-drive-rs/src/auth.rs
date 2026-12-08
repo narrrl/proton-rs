@@ -61,6 +61,10 @@ struct Saved {
     scopes: Vec<String>,
     password_mode: u8,
     key_passphrases: HashMap<String, String>,
+    /// The self-hosted server's base URL; absent for Proton, so a Proton
+    /// session is saved exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
 }
 impl Drop for Saved {
     fn drop(&mut self) {
@@ -89,15 +93,29 @@ impl Saved {
             is_waiting_for_second_factor_code: false,
             password_mode: PasswordMode::from_wire(self.password_mode.into()),
         };
-        let session = ProtonApiSession::resume(super::client_configuration(), params)
-            .map_err(|_| AuthError("The saved session couldn’t be restored. Sign in again."))?;
-        let drive = ProtonDriveClient::with_key_passphrases(
+        let server = match self.server.as_deref() {
+            None => None,
+            Some(base) => Some(
+                crate::server::parse(base)
+                    .ok()
+                    .flatten()
+                    .ok_or(AuthError("This saved session needs a fresh sign-in."))?,
+            ),
+        };
+        let session =
+            ProtonApiSession::resume(super::client_configuration_for(server.as_deref()), params)
+                .map_err(|_| AuthError("The saved session couldn’t be restored. Sign in again."))?;
+        let mut drive = ProtonDriveClient::with_key_passphrases(
             &session,
             self.key_passphrases
                 .iter()
                 .map(|(id, p)| (id.as_str(), p.as_bytes()))
                 .collect(),
         );
+        // A self-hosted server serves its public links on its own origin.
+        if let Some(base) = server.as_deref() {
+            drive = drive.with_public_link_base(base);
+        }
         Ok((session, drive))
     }
     fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
@@ -115,6 +133,8 @@ struct State {
     pending: Option<login::Pending>,
     verification: Option<(String, Zeroizing<Vec<u8>>)>,
     account: Option<Account>,
+    /// The server of the attempt or account: `None` is Proton.
+    server: Option<String>,
 }
 pub struct AuthService {
     vault: Arc<dyn CredentialVault>,
@@ -123,6 +143,9 @@ pub struct AuthService {
     status: Arc<RwLock<Status>>,
     active_id: RwLock<Option<AccountId>>,
     cancel: RwLock<CancellationToken>,
+    /// The signed-in or signing-in account's server, readable without the
+    /// state lock: `None` is Proton.
+    server: RwLock<Option<String>>,
 }
 // Does not hold a session/HTTP client: the callback cannot create an Arc cycle.
 struct RefreshWriter {
@@ -158,7 +181,13 @@ impl AuthService {
             status: Arc::new(RwLock::new(Status::default())),
             active_id: RwLock::new(None),
             cancel: RwLock::new(CancellationToken::new()),
+            server: RwLock::new(None),
         }
+    }
+    /// The base URL of the self-hosted server the account is on, or `None`
+    /// for Proton.
+    pub fn server(&self) -> Option<String> {
+        self.server.read().unwrap().clone()
     }
     /// Use the host's live session without installing a second token refresh callback.
     pub async fn hosted(
@@ -231,6 +260,8 @@ impl AuthService {
         let (session, drive) = saved.restore()?;
         let id = AccountId::new(saved.user_id.clone())
             .map_err(|_| AuthError("The saved account is invalid."))?;
+        state.server = saved.server.clone();
+        *self.server.write().unwrap() = saved.server.clone();
         let generation = self.gate.lock().unwrap().generation;
         self.attach_refresh(&session, saved.clone(), generation);
         let cancel = self.cancel.read().unwrap().clone();
@@ -289,6 +320,7 @@ impl AuthService {
             .or_else(|| state.pending.take().map(|p| p.session().clone()));
         *state = State::default();
         *self.active_id.write().unwrap() = None;
+        *self.server.write().unwrap() = None;
         *self.cancel.write().unwrap() = CancellationToken::new();
         self.publish(Stage::SignedOut, String::new(), None);
         // Revocation is best effort, after local sign-out. Offline sign-out remains immediate.
@@ -305,10 +337,32 @@ impl AuthService {
         password: Vec<u8>,
         answer: Option<String>,
     ) -> Result<()> {
+        let server = if answer.is_some() {
+            // A verification answer continues the attempt on its server.
+            self.state.lock().await.server.clone()
+        } else {
+            None
+        };
+        self.begin_at(server, username, password, answer).await
+    }
+    /// [`begin`](Self::begin) on a server: `None` is Proton, otherwise a
+    /// base URL from [`server::parse`](crate::server::parse).
+    pub async fn begin_at(
+        &self,
+        server: Option<String>,
+        username: String,
+        password: Vec<u8>,
+        answer: Option<String>,
+    ) -> Result<()> {
         let mut state = self.state.lock().await;
         if state.account.is_some() {
             return Err(AuthError("Sign out before changing accounts."));
         }
+        if answer.is_none() {
+            state.server = server;
+        }
+        let server = state.server.clone();
+        *self.server.write().unwrap() = server.clone();
         let password = Zeroizing::new(password);
         let (username, password) = if answer.is_some() {
             state
@@ -337,7 +391,7 @@ impl AuthService {
         let result = bounded(
             &cancel,
             login::begin(
-                super::client_configuration(),
+                super::client_configuration_for(server.as_deref()),
                 &username,
                 text,
                 credential.as_ref(),
@@ -349,6 +403,13 @@ impl AuthService {
         }
         match result {
             Ok(Ok(step)) => self.enter(&mut state, step, &cancel).await,
+            Ok(Err(LoginError::HumanVerification(_))) if server.is_some() => {
+                // Proton's verification page cannot answer for another server.
+                self.publish(Stage::SignedOut, username, None);
+                Err(AuthError(
+                    "This server asked for a verification only Proton offers. Check the server address.",
+                ))
+            }
             Ok(Err(LoginError::HumanVerification(challenge))) => {
                 // Construct a captcha-only URL; never interpolate server method names into URLs.
                 let challenge = proton_sdk::api::HumanVerification {
@@ -462,6 +523,7 @@ impl AuthService {
             refresh_token: params.refresh_token,
             scopes: params.scopes,
             key_passphrases,
+            server: state.server.clone(),
         };
         let (resumed, drive) = saved.restore()?;
         let id = AccountId::new(saved.user_id.clone())
@@ -596,7 +658,41 @@ mod tests {
             scopes: vec!["full".into()],
             password_mode: 1,
             key_passphrases: HashMap::from([("key".into(), "derived-unlock-key".into())]),
+            server: None,
         }
+    }
+    #[test]
+    fn a_proton_session_saves_without_a_server_field() {
+        let payload: serde_json::Value =
+            serde_json::from_slice(&saved().encode().unwrap()).unwrap();
+        assert!(payload.get("server").is_none());
+    }
+    #[tokio::test]
+    async fn a_self_hosted_session_resumes_on_its_server() {
+        let vault = Arc::new(Vault::default());
+        let mut on_server = saved();
+        on_server.server = Some("https://drive.example.org/".into());
+        vault.save(&on_server.encode().unwrap()).unwrap();
+        let auth = AuthService::new(vault.clone());
+        auth.restore().await.unwrap();
+        assert_eq!(auth.server().as_deref(), Some("https://drive.example.org/"));
+        let account = auth.account().await.unwrap();
+        assert_eq!(
+            account.session.http().config().base_url,
+            "https://drive.example.org/"
+        );
+        auth.reset(true).await.unwrap();
+        assert_eq!(auth.server(), None);
+    }
+    #[tokio::test]
+    async fn a_saved_session_with_a_bad_server_needs_a_fresh_sign_in() {
+        let vault = Arc::new(Vault::default());
+        let mut on_server = saved();
+        on_server.server = Some("ftp://drive.example.org/".into());
+        vault.save(&on_server.encode().unwrap()).unwrap();
+        let auth = AuthService::new(vault);
+        assert!(auth.restore().await.is_err());
+        assert_eq!(auth.server(), None);
     }
     fn tokens() -> Tokens {
         Tokens {

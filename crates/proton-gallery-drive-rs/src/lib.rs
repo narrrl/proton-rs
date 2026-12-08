@@ -1,4 +1,4 @@
-//! Proton SDK 0.12 adapter. Protocol and cryptography remain in the SDK.
+//! Proton SDK adapter. Protocol and cryptography remain in the SDK.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -14,6 +14,7 @@ use tokio::sync::OnceCell;
 pub mod auth;
 pub mod galleries;
 pub mod photos;
+pub mod server;
 
 /// The app-version string Proton identifies this client by.
 ///
@@ -29,6 +30,17 @@ pub const APP_VERSION: &str = concat!(
 pub fn client_configuration() -> proton_sdk::config::ProtonClientConfiguration {
     proton_sdk::config::ProtonClientConfiguration::new(APP_VERSION)
         .with_user_agent(concat!("proton-gallery/", env!("CARGO_PKG_VERSION")))
+}
+
+/// The configuration for a server: Proton's for `None`, otherwise a
+/// self-hosted one, given as a base URL that [`server::parse`] accepted.
+pub fn client_configuration_for(
+    server: Option<&str>,
+) -> proton_sdk::config::ProtonClientConfiguration {
+    match server {
+        None => client_configuration(),
+        Some(base) => client_configuration().with_base_url(base),
+    }
 }
 
 #[cfg(test)]

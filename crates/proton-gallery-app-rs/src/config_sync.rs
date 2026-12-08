@@ -863,7 +863,7 @@ mod tests {
                     .as_deref()
                     .ok_or_else(|| super::Error::message("No link URL was returned."))?;
                 let visitor = ProtonDrivePublicLinkClient::open(
-                    proton_gallery_drive_rs::client_configuration(),
+                    proton_gallery_drive_rs::client_configuration_for(app.auth.server().as_deref()),
                     url,
                     Some(password),
                 )
@@ -888,7 +888,7 @@ mod tests {
             visited?;
             if let Some(url) = link.url.as_deref()
                 && ProtonDrivePublicLinkClient::open(
-                    proton_gallery_drive_rs::client_configuration(),
+                    proton_gallery_drive_rs::client_configuration_for(app.auth.server().as_deref()),
                     url,
                     Some(password),
                 )
