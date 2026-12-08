@@ -2480,7 +2480,7 @@ dependencies = [
 
 [[package]]
 name = "proton-auth-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "apple-native-keyring-store",
  "dbus-secret-service",
@@ -2535,7 +2535,7 @@ dependencies = [
 
 [[package]]
 name = "proton-drive-tree-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "proton-gallery-app-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "proton-gallery-drive-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "hex",
@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "proton-media-rs"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "futures",
