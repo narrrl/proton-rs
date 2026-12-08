@@ -129,8 +129,31 @@ impl App {
         Self::open_with_auth(data_dir.into(), AuthService::new(vault)).await
     }
 
+    /// [`open`](Self::open) for an app that can also sign in to servers
+    /// other than Proton, through `connector`.
+    pub async fn open_with_connector(
+        data_dir: impl Into<PathBuf>,
+        vault: Arc<dyn CredentialVault>,
+        connector: Arc<dyn proton_gallery_drive_rs::connector::ServerConnector>,
+    ) -> Result<Self> {
+        let auth = AuthService::new(vault).with_connector(connector);
+        Self::open_with_auth(data_dir.into(), auth).await
+    }
+
     /// Open gallery services for an application that already owns its session.
+    #[deprecated(note = "renamed to `open_embedded`")]
     pub async fn open_hosted(
+        data_dir: PathBuf,
+        session: proton_sdk::session::ProtonApiSession,
+        drive: proton_drive_rs::ProtonDriveClient,
+        cancel: proton_gallery_rs::CancellationToken,
+    ) -> Result<Self> {
+        Self::open_embedded(data_dir, session, drive, cancel).await
+    }
+
+    /// Open gallery services inside an application that already owns its
+    /// session, such as proton-drive-linux.
+    pub async fn open_embedded(
         data_dir: PathBuf,
         session: proton_sdk::session::ProtonApiSession,
         drive: proton_drive_rs::ProtonDriveClient,
@@ -150,7 +173,7 @@ impl App {
                 Ok(())
             }
         }
-        let auth = AuthService::hosted(Arc::new(HostVault), session, drive, cancel).await?;
+        let auth = AuthService::embedded(Arc::new(HostVault), session, drive, cancel).await?;
         Self::open_with_auth(data_dir, auth).await
     }
 

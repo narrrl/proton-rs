@@ -17,6 +17,8 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::connector::{self, Connection, ServerConnector};
+
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct AuthError(pub &'static str);
@@ -61,6 +63,13 @@ struct Saved {
     scopes: Vec<String>,
     password_mode: u8,
     key_passphrases: HashMap<String, String>,
+    /// The server, as the app's [`ServerConnector`] named it; absent for
+    /// Proton, so a Proton session is saved exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    /// The connector's own state for that server (e.g. a pinned key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_state: Option<String>,
 }
 impl Drop for Saved {
     fn drop(&mut self) {
@@ -72,7 +81,10 @@ impl Drop for Saved {
     }
 }
 impl Saved {
-    fn restore(&self) -> Result<(ProtonApiSession, ProtonDriveClient)> {
+    fn restore(
+        &self,
+        connector: Option<&dyn ServerConnector>,
+    ) -> Result<(ProtonApiSession, ProtonDriveClient, Connection)> {
         if self.version != 1
             || !matches!(self.password_mode, 1 | 2)
             || self.key_passphrases.is_empty()
@@ -89,16 +101,35 @@ impl Saved {
             is_waiting_for_second_factor_code: false,
             password_mode: PasswordMode::from_wire(self.password_mode.into()),
         };
-        let session = ProtonApiSession::resume(super::client_configuration(), params)
+        let connection = match (self.server.as_deref(), connector) {
+            (None, _) => connector::proton(super::client_configuration()),
+            // Never resume another server's session against Proton.
+            (Some(_), None) => {
+                return Err(AuthError(
+                    "This saved session is on a server this app can’t open. Sign in again.",
+                ));
+            }
+            (Some(server), Some(connector)) => connector
+                .resume(
+                    server,
+                    self.server_state.as_deref(),
+                    super::client_configuration(),
+                )
+                .map_err(AuthError)?,
+        };
+        let session = ProtonApiSession::resume(connection.config.clone(), params)
             .map_err(|_| AuthError("The saved session couldn’t be restored. Sign in again."))?;
-        let drive = ProtonDriveClient::with_key_passphrases(
+        let mut drive = ProtonDriveClient::with_key_passphrases(
             &session,
             self.key_passphrases
                 .iter()
                 .map(|(id, p)| (id.as_str(), p.as_bytes()))
                 .collect(),
         );
-        Ok((session, drive))
+        if let Some(base) = connection.public_link_base.as_deref() {
+            drive = drive.with_public_link_base(base);
+        }
+        Ok((session, drive, connection))
     }
     fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         serde_json::to_vec(self)
@@ -115,6 +146,10 @@ struct State {
     pending: Option<login::Pending>,
     verification: Option<(String, Zeroizing<Vec<u8>>)>,
     account: Option<Account>,
+    /// The server of the attempt or account: `None` is Proton.
+    server: Option<String>,
+    /// How the attempt or account reaches it.
+    connection: Option<Connection>,
 }
 pub struct AuthService {
     vault: Arc<dyn CredentialVault>,
@@ -123,6 +158,13 @@ pub struct AuthService {
     status: Arc<RwLock<Status>>,
     active_id: RwLock<Option<AccountId>>,
     cancel: RwLock<CancellationToken>,
+    /// The signed-in or signing-in account's server, readable without the
+    /// state lock: `None` is Proton.
+    server: RwLock<Option<String>>,
+    /// The account's SDK configuration, readable without the state lock.
+    config: RwLock<Option<proton_sdk::config::ProtonClientConfiguration>>,
+    /// Reaches servers other than Proton; `None` signs in to Proton only.
+    connector: Option<Arc<dyn ServerConnector>>,
 }
 // Does not hold a session/HTTP client: the callback cannot create an Arc cycle.
 struct RefreshWriter {
@@ -158,10 +200,60 @@ impl AuthService {
             status: Arc::new(RwLock::new(Status::default())),
             active_id: RwLock::new(None),
             cancel: RwLock::new(CancellationToken::new()),
+            server: RwLock::new(None),
+            config: RwLock::new(None),
+            connector: None,
         }
     }
-    /// Use the host's live session without installing a second token refresh callback.
+    /// Let sign-ins and saved sessions reach servers other than Proton
+    /// through `connector`. Without one, only Proton.
+    pub fn with_connector(mut self, connector: Arc<dyn ServerConnector>) -> Self {
+        self.connector = Some(connector);
+        self
+    }
+    /// Whether this service can sign in anywhere but Proton.
+    pub fn has_connector(&self) -> bool {
+        self.connector.is_some()
+    }
+    /// Read a server address as the user typed it: `None` is Proton. Without
+    /// a connector, anything but an empty address or `proton` is refused.
+    pub fn parse_server(&self, input: &str) -> Result<Option<String>> {
+        match &self.connector {
+            Some(connector) => connector.parse(input).map_err(AuthError),
+            None if input.trim().is_empty() || input.trim().eq_ignore_ascii_case("proton") => {
+                Ok(None)
+            }
+            None => Err(AuthError("This app signs in to Proton only.")),
+        }
+    }
+    /// The server the account is on, as its connector named it, or `None`
+    /// for Proton.
+    pub fn server(&self) -> Option<String> {
+        self.server.read().unwrap().clone()
+    }
+    /// The SDK configuration of the signed-in account, or Proton's when no
+    /// one is signed in.
+    pub fn client_configuration(&self) -> proton_sdk::config::ProtonClientConfiguration {
+        self.config
+            .read()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(super::client_configuration)
+    }
+    /// Use the host's live session without installing a second token refresh
+    /// callback.
+    #[deprecated(note = "renamed to `embedded`")]
     pub async fn hosted(
+        vault: Arc<dyn CredentialVault>,
+        session: ProtonApiSession,
+        drive: ProtonDriveClient,
+        cancel: CancellationToken,
+    ) -> Result<Self> {
+        Self::embedded(vault, session, drive, cancel).await
+    }
+    /// Use the session of an app that embeds this one, without installing a
+    /// second token refresh callback.
+    pub async fn embedded(
         vault: Arc<dyn CredentialVault>,
         session: ProtonApiSession,
         drive: ProtonDriveClient,
@@ -228,9 +320,13 @@ impl AuthService {
         }
         let saved: Saved = serde_json::from_slice(&bytes)
             .map_err(|_| AuthError("The saved session is unreadable. Sign in again."))?;
-        let (session, drive) = saved.restore()?;
+        let (session, drive, connection) = saved.restore(self.connector.as_deref())?;
         let id = AccountId::new(saved.user_id.clone())
             .map_err(|_| AuthError("The saved account is invalid."))?;
+        state.server = saved.server.clone();
+        *self.server.write().unwrap() = saved.server.clone();
+        *self.config.write().unwrap() = Some(connection.config.clone());
+        state.connection = Some(connection);
         let generation = self.gate.lock().unwrap().generation;
         self.attach_refresh(&session, saved.clone(), generation);
         let cancel = self.cancel.read().unwrap().clone();
@@ -289,6 +385,8 @@ impl AuthService {
             .or_else(|| state.pending.take().map(|p| p.session().clone()));
         *state = State::default();
         *self.active_id.write().unwrap() = None;
+        *self.server.write().unwrap() = None;
+        *self.config.write().unwrap() = None;
         *self.cancel.write().unwrap() = CancellationToken::new();
         self.publish(Stage::SignedOut, String::new(), None);
         // Revocation is best effort, after local sign-out. Offline sign-out remains immediate.
@@ -305,10 +403,33 @@ impl AuthService {
         password: Vec<u8>,
         answer: Option<String>,
     ) -> Result<()> {
+        let server = if answer.is_some() {
+            // A verification answer continues the attempt on its server.
+            self.state.lock().await.server.clone()
+        } else {
+            None
+        };
+        self.begin_at(server, username, password, answer).await
+    }
+    /// [`begin`](Self::begin) on a server: `None` is Proton, otherwise what
+    /// [`parse_server`](Self::parse_server) returned.
+    pub async fn begin_at(
+        &self,
+        server: Option<String>,
+        username: String,
+        password: Vec<u8>,
+        answer: Option<String>,
+    ) -> Result<()> {
         let mut state = self.state.lock().await;
         if state.account.is_some() {
             return Err(AuthError("Sign out before changing accounts."));
         }
+        if answer.is_none() {
+            state.connection = None;
+            state.server = server;
+        }
+        let server = state.server.clone();
+        *self.server.write().unwrap() = server.clone();
         let password = Zeroizing::new(password);
         let (username, password) = if answer.is_some() {
             state
@@ -332,12 +453,36 @@ impl AuthService {
             self.publish(Stage::SignedOut, username, None);
             return Err(AuthError("Enter your Proton username and password."));
         };
-        let mut credential = answer.map(HumanVerificationCredential::captcha);
         let cancel = self.cancel.read().unwrap().clone();
+        let connection = match (state.connection.clone(), server.as_deref()) {
+            (Some(connection), _) => connection,
+            (None, None) => connector::proton(super::client_configuration()),
+            (None, Some(server)) => {
+                let Some(connector) = self.connector.clone() else {
+                    self.publish(Stage::SignedOut, username, None);
+                    return Err(AuthError("This app signs in to Proton only."));
+                };
+                let connected = bounded(
+                    &cancel,
+                    connector.connect(server, super::client_configuration()),
+                )
+                .await
+                .and_then(|result| result.map_err(AuthError));
+                match connected {
+                    Ok(connection) => connection,
+                    Err(e) => {
+                        self.publish(Stage::SignedOut, username, None);
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        state.connection = Some(connection.clone());
+        let mut credential = answer.map(HumanVerificationCredential::captcha);
         let result = bounded(
             &cancel,
             login::begin(
-                super::client_configuration(),
+                connection.config.clone(),
                 &username,
                 text,
                 credential.as_ref(),
@@ -355,12 +500,16 @@ impl AuthService {
                     token: challenge.token,
                     methods: vec!["captcha".into()],
                 };
+                // A server's challenge goes to that server's page only:
+                // never another server's token to Proton's.
+                let Some(url) = challenge.verification_url_for(&connection.config) else {
+                    self.publish(Stage::SignedOut, username, None);
+                    return Err(AuthError(
+                        "This server asked for a verification this app can’t show.",
+                    ));
+                };
                 state.verification = Some((username.clone(), password));
-                self.publish(
-                    Stage::Verification,
-                    username,
-                    Some(challenge.verification_url()),
-                );
+                self.publish(Stage::Verification, username, Some(url));
                 Ok(())
             }
             Ok(Err(e)) => {
@@ -462,8 +611,13 @@ impl AuthService {
             refresh_token: params.refresh_token,
             scopes: params.scopes,
             key_passphrases,
+            server: state.server.clone(),
+            server_state: state
+                .connection
+                .as_ref()
+                .and_then(|connection| connection.state.clone()),
         };
-        let (resumed, drive) = saved.restore()?;
+        let (resumed, drive, connection) = saved.restore(self.connector.as_deref())?;
         let id = AccountId::new(saved.user_id.clone())
             .map_err(|_| AuthError("Invalid account identifier."))?;
         {
@@ -481,6 +635,8 @@ impl AuthService {
             });
             state.pending = None;
             state.verification = None;
+            *self.config.write().unwrap() = Some(connection.config.clone());
+            state.connection = Some(connection);
             *self.active_id.write().unwrap() = Some(id);
             self.publish(Stage::Connected, saved.username.clone(), None);
         }
@@ -596,7 +752,137 @@ mod tests {
             scopes: vec!["full".into()],
             password_mode: 1,
             key_passphrases: HashMap::from([("key".into(), "derived-unlock-key".into())]),
+            server: None,
+            server_state: None,
         }
+    }
+    /// Takes `https://` addresses as servers and remembers what it was
+    /// handed back on resume.
+    #[derive(Default)]
+    struct TestConnector {
+        resumed_with: Mutex<Option<Option<String>>>,
+    }
+    #[async_trait::async_trait]
+    impl ServerConnector for TestConnector {
+        fn parse(&self, input: &str) -> std::result::Result<Option<String>, &'static str> {
+            match input.trim() {
+                "" | "proton" => Ok(None),
+                url if url.starts_with("https://") => Ok(Some(url.to_owned())),
+                _ => Err("Enter the server’s address."),
+            }
+        }
+        async fn connect(
+            &self,
+            _server: &str,
+            _base: proton_sdk::config::ProtonClientConfiguration,
+        ) -> std::result::Result<Connection, &'static str> {
+            Err("offline")
+        }
+        fn resume(
+            &self,
+            server: &str,
+            state: Option<&str>,
+            base: proton_sdk::config::ProtonClientConfiguration,
+        ) -> std::result::Result<Connection, &'static str> {
+            *self.resumed_with.lock().unwrap() = Some(state.map(str::to_owned));
+            Ok(Connection {
+                config: base.with_base_url(server),
+                public_link_base: Some(server.to_owned()),
+                state: state.map(str::to_owned),
+            })
+        }
+    }
+    #[test]
+    fn a_proton_session_saves_without_a_server_field() {
+        let payload: serde_json::Value =
+            serde_json::from_slice(&saved().encode().unwrap()).unwrap();
+        assert!(payload.get("server").is_none());
+    }
+    #[tokio::test]
+    async fn a_session_on_another_server_resumes_through_the_connector() {
+        let vault = Arc::new(Vault::default());
+        let mut on_server = saved();
+        on_server.server = Some("https://drive.example.org/".into());
+        on_server.server_state = Some("pinned-key".into());
+        vault.save(&on_server.encode().unwrap()).unwrap();
+        let connector = Arc::new(TestConnector::default());
+        let auth = AuthService::new(vault.clone()).with_connector(connector.clone());
+        auth.restore().await.unwrap();
+        assert_eq!(
+            *connector.resumed_with.lock().unwrap(),
+            Some(Some("pinned-key".into()))
+        );
+        assert_eq!(auth.server().as_deref(), Some("https://drive.example.org/"));
+        let account = auth.account().await.unwrap();
+        assert_eq!(
+            account.session.http().config().base_url,
+            "https://drive.example.org/"
+        );
+        assert_eq!(
+            auth.client_configuration().base_url,
+            "https://drive.example.org/"
+        );
+        auth.reset(true).await.unwrap();
+        assert_eq!(auth.server(), None);
+        assert_eq!(
+            auth.client_configuration().base_url,
+            super::super::client_configuration().base_url
+        );
+    }
+    #[tokio::test]
+    async fn without_a_connector_a_session_on_another_server_is_never_sent_to_proton() {
+        let vault = Arc::new(Vault::default());
+        let mut on_server = saved();
+        on_server.server = Some("https://drive.example.org/".into());
+        vault.save(&on_server.encode().unwrap()).unwrap();
+        let auth = AuthService::new(vault);
+        assert!(auth.restore().await.is_err());
+        assert_eq!(auth.server(), None);
+        assert!(auth.account().await.is_err());
+    }
+    #[test]
+    fn without_a_connector_only_proton_is_a_server() {
+        let auth = AuthService::new(Arc::new(Vault::default()));
+        assert!(!auth.has_connector());
+        assert_eq!(auth.parse_server("").unwrap(), None);
+        assert_eq!(auth.parse_server(" Proton ").unwrap(), None);
+        assert!(auth.parse_server("https://drive.example.org").is_err());
+        let auth = AuthService::new(Arc::new(Vault::default()))
+            .with_connector(Arc::new(TestConnector::default()));
+        assert_eq!(
+            auth.parse_server("https://drive.example.org")
+                .unwrap()
+                .as_deref(),
+            Some("https://drive.example.org")
+        );
+    }
+    #[tokio::test]
+    async fn a_failed_connect_ends_the_attempt_without_contacting_proton() {
+        let auth = AuthService::new(Arc::new(Vault::default()))
+            .with_connector(Arc::new(TestConnector::default()));
+        let error = auth
+            .begin_at(
+                Some("https://drive.example.org".into()),
+                "alice".into(),
+                b"password".to_vec(),
+                None,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.0, "offline");
+        assert_eq!(auth.status().stage, Stage::SignedOut);
+    }
+    #[test]
+    fn a_session_state_round_trips_and_is_absent_for_proton() {
+        let mut on_server = saved();
+        on_server.server = Some("https://drive.example.org/".into());
+        on_server.server_state = Some("pinned-key".into());
+        let decoded: Saved = serde_json::from_slice(&on_server.encode().unwrap()).unwrap();
+        assert_eq!(decoded.server_state.as_deref(), Some("pinned-key"));
+        let payload: serde_json::Value =
+            serde_json::from_slice(&saved().encode().unwrap()).unwrap();
+        assert!(payload.get("server_state").is_none());
     }
     fn tokens() -> Tokens {
         Tokens {

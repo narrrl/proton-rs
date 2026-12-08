@@ -4,6 +4,38 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## proton-sdk 0.15 and server connectors - 2026-12-08
+
+proton-gallery-drive-rs 0.3.0, proton-gallery-app-rs 0.3.0, proton-auth-rs
+0.3.0, proton-drive-tree-rs 0.3.0 and proton-media-rs 0.4.0. The crates that
+do not use the SDK are unchanged.
+
+### Added
+
+- `connector::ServerConnector` in proton-gallery-drive-rs: how an app signs in
+  to a server other than Proton. proton-rs never reads a server address or
+  calls a server's own API; the app's connector turns an address into an SDK
+  configuration and keeps its own state (e.g. a pinned key) with the saved
+  session. Install one with `AuthService::with_connector` or
+  `App::open_with_connector`.
+- `AuthService::parse_server`, `has_connector` and `client_configuration`;
+  `App::sign_in_at` takes the address the user typed.
+
+### Changed
+
+- Built on proton-sdk and proton-drive-rs 0.15.1, up from 0.14.
+- Without a connector, a saved session on another server is refused instead
+  of being resumed against Proton.
+- A human-verification challenge links to the verification page of the
+  session's own server, and to none when that server has none: a server's
+  token is never sent to Proton's page.
+
+### Deprecated
+
+- `AuthService::hosted` and `App::open_hosted`: renamed `embedded` and
+  `open_embedded`. They meant an app that embeds the gallery in its own
+  session, not a self-hosted server.
+
 ## proton-sdk 0.14 - 2026-12-07
 
 proton-rs 0.2.0, proton-base-rs 0.2.0, proton-gallery-rs 0.2.0,

@@ -57,14 +57,33 @@ impl App {
         username: String,
         password: zeroize::Zeroizing<String>,
     ) -> Result<AccountState> {
+        self.sign_in_at("", username, password).await
+    }
+
+    /// Sign in on a server typed by the user: empty or `proton` is Proton.
+    /// Any other address needs the connector the app opened with
+    /// ([`App::open_with_connector`](crate::App::open_with_connector)).
+    pub async fn sign_in_at(
+        &self,
+        server: &str,
+        username: String,
+        password: zeroize::Zeroizing<String>,
+    ) -> Result<AccountState> {
+        let server = self.auth.parse_server(server)?;
         let _transition = self.transition.lock().await;
         self.ensure_clean()?;
         let before = self.auth.account_id();
         self.auth
-            .begin(username, password.as_bytes().to_vec(), None)
+            .begin_at(server, username, password.as_bytes().to_vec(), None)
             .await?;
         self.after_sign_in(before);
         Ok(self.account_state())
+    }
+
+    /// The server the account is on, as the app's connector named it; `None`
+    /// for Proton.
+    pub fn account_server(&self) -> Option<String> {
+        self.auth.server()
     }
 
     pub async fn submit_second_factor(&self, code: String) -> Result<AccountState> {
