@@ -28,7 +28,7 @@ categories = ["multimedia::images", "database"]
 # get them from crates.io.
 proton-gallery-rs = { path = "crates/proton-gallery-rs", version = "0.2.1" }
 proton-gallery-drive-rs = { path = "crates/proton-gallery-drive-rs", version = "0.3.1" }
-proton-gallery-app-rs = { path = "crates/proton-gallery-app-rs", version = "0.3.1" }
+proton-gallery-app-rs = { path = "crates/proton-gallery-app-rs", version = "0.3.2" }
 proton-auth-rs = { path = "crates/proton-auth-rs", version = "0.3.0" }
 proton-base-rs = { path = "crates/proton-base-rs", version = "0.2.0" }
 proton-media-rs = { path = "crates/proton-media-rs", version = "0.4.0" }

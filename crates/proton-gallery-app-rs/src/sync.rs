@@ -8,7 +8,7 @@ use proton_gallery_rs::photos_sync::{
     PendingPhoto, PhotoChange, PhotoResolution, PhotosCheckpoint,
 };
 use proton_sdk::ids::{DriveEventId, NodeUid};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const METADATA_BATCH: usize = 100;
@@ -400,10 +400,55 @@ impl App {
                 });
             }
         }
+        // A server that hides albums itself (Axion's `hidden-albums`) reports a
+        // hidden album and its photos as deleted, yet they still open by ID.
+        // Removing them would forget the album for good: `photos_removed`
+        // keeps it out of every later album sync. So a deleted node that
+        // still reads, untrashed, is an update. A node that is really gone
+        // is left out of the batch read and stays removed. Proton sessions
+        // have no album privacy and skip this.
+        let deleted: Vec<NodeUid> = events
+            .iter()
+            .filter_map(|event| match event {
+                DriveEvent::NodeDeleted { node_uid, .. }
+                    if node_uid.volume_id.as_str() == source.volume.as_str() =>
+                {
+                    Some(node_uid.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if !deleted.is_empty() && self.album_privacy(account).await?.is_some() {
+            let mut readable = HashSet::new();
+            for batch in deleted.chunks(METADATA_BATCH) {
+                let nodes = photos
+                    .enumerate_nodes(batch)
+                    .await
+                    .map_err(photos_error("check removed photos"))?;
+                readable.extend(
+                    nodes
+                        .into_iter()
+                        .filter(|node| !node.trashed)
+                        .map(|node| node.uid.link_id.as_str().to_owned()),
+                );
+            }
+            keep_readable(&mut changes, &readable);
+        }
         self.catalog
             .commit_photos_events(source.clone(), checkpoint.cursor, next, changes, gap)
             .await?;
         Ok(self.catalog.photos_checkpoint(source.id.clone()).await?)
+    }
+}
+
+/// Turns each removal of a node in `readable` (link IDs) into an update.
+fn keep_readable(changes: &mut [PhotoChange], readable: &HashSet<String>) {
+    for change in changes {
+        if let PhotoChange::Removed(node) = change
+            && readable.contains(node.as_str())
+        {
+            *change = PhotoChange::Updated(node.clone());
+        }
     }
 }
 
@@ -467,6 +512,20 @@ mod tests {
     use proton_gallery_rs::synthetic::SyntheticSource;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    #[test]
+    fn removals_of_readable_nodes_become_updates() {
+        let node = |id: &str| NodeId::new(id).unwrap();
+        let mut changes = vec![
+            PhotoChange::Removed(node("hidden")),
+            PhotoChange::Removed(node("gone")),
+            PhotoChange::Updated(node("edited")),
+        ];
+        keep_readable(&mut changes, &HashSet::from(["hidden".to_owned()]));
+        assert!(matches!(&changes[0], PhotoChange::Updated(n) if n.as_str() == "hidden"));
+        assert!(matches!(&changes[1], PhotoChange::Removed(n) if n.as_str() == "gone"));
+        assert!(matches!(&changes[2], PhotoChange::Updated(n) if n.as_str() == "edited"));
+    }
 
     #[tokio::test]
     async fn a_failed_sync_can_be_retried_to_completion() {
