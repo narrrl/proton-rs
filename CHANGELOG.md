@@ -4,6 +4,20 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## Hidden albums stay listed - 2026-12-10
+
+proton-gallery-app-rs 0.3.2.
+
+### Fixed
+
+- On a server that hides albums itself, the gallery forgot a hidden album.
+  The server reports a hidden album and its photos as deleted in its events,
+  and the gallery recorded them as removed, which kept the album out of every
+  later album sync: it showed nowhere, not even with hidden albums unlocked.
+  A deleted node that still reads by ID, untrashed, is now an update. Nodes
+  that are really gone stay removed, and sessions without album privacy
+  (Proton) make no extra request. Found by an end-to-end run against Axion.
+
 ## Albums hidden by the server - 2026-12-10
 
 proton-gallery-rs 0.2.1, proton-gallery-drive-rs 0.3.1 and
