@@ -9,9 +9,17 @@
 //!
 //! The server string and the connector's state are saved with the session
 //! as they are; proton-rs only hands them back to the connector.
+//!
+//! A server's own features reach proton-rs the same way: the connector
+//! offers them as traits (e.g. [`AlbumPrivacy`]) that it implements with
+//! the server's API.
+
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use proton_sdk::config::ProtonClientConfiguration;
+use proton_sdk::ids::NodeUid;
+use proton_sdk::session::ProtonApiSession;
 
 /// How a session reaches its server.
 #[derive(Clone, Debug)]
@@ -50,6 +58,36 @@ pub trait ServerConnector: Send + Sync {
         state: Option<&str>,
         base: ProtonClientConfiguration,
     ) -> Result<Connection, &'static str>;
+
+    /// The server's own album hiding for a signed-in `session` on `server`,
+    /// or `Ok(None)` when it has none (the default). A failure to find out
+    /// is an error, never `None`: an app that took it for "none" would read
+    /// hidden albums as deleted.
+    async fn album_privacy(
+        &self,
+        server: &str,
+        session: &ProtonApiSession,
+    ) -> Result<Option<Arc<dyn AlbumPrivacy>>, &'static str> {
+        let _ = (server, session);
+        Ok(None)
+    }
+}
+
+/// Albums a server keeps out of every Proton listing, as Axion's
+/// `hidden-albums` does.
+///
+/// A hidden album's photos live in the album, out of the timeline, and the
+/// album itself is missing from the album list and from events; both are
+/// still read by ID through Proton's calls. So the app asks the server which
+/// albums are hidden, and hides or shows one through it.
+#[async_trait]
+pub trait AlbumPrivacy: Send + Sync {
+    /// Every hidden album of photos volume `volume`.
+    async fn hidden_albums(&self, volume: &str) -> Result<Vec<NodeUid>, &'static str>;
+
+    /// Hide `album` or show it again. Setting the value it already has does
+    /// nothing. A shared album cannot be hidden.
+    async fn set_hidden(&self, album: &NodeUid, hidden: bool) -> Result<(), &'static str>;
 }
 
 /// Proton's connection: the app's configuration as it is.

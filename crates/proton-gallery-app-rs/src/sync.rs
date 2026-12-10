@@ -252,7 +252,7 @@ impl App {
             // Metadata and deletions are already committed. Each album is
             // acknowledged on its own and a failed one goes to the end.
             match self
-                .check_photos_albums(&photos, source, checkpoint.album_listing)
+                .check_photos_albums(account, &photos, source, checkpoint.album_listing)
                 .await
             {
                 Ok(more) => album_more = more,
@@ -282,16 +282,32 @@ impl App {
 
     async fn check_photos_albums(
         &self,
+        account: &Account,
         photos: &ProtonPhotosClient,
         source: &SourceSpec,
         list: bool,
     ) -> Result<bool> {
         if list {
-            let uids =
-                tokio::time::timeout(Duration::from_secs(15), photos.enumerate_album_node_uids())
+            let listing = async {
+                let mut uids = photos
+                    .enumerate_album_node_uids()
                     .await
-                    .map_err(|_| Error::message("Listing Photos albums timed out."))?
                     .map_err(photos_error("list Photos albums"))?;
+                // Albums the server hides are missing from Proton's list; an
+                // album left out here would be forgotten with its photos.
+                for uid in self
+                    .server_hidden_albums(account, source.volume.as_str())
+                    .await?
+                {
+                    if !uids.contains(&uid) {
+                        uids.push(uid);
+                    }
+                }
+                Ok::<_, Error>(uids)
+            };
+            let uids = tokio::time::timeout(Duration::from_secs(15), listing)
+                .await
+                .map_err(|_| Error::message("Listing Photos albums timed out."))??;
             let albums = uids
                 .iter()
                 .map(|uid| crate::albums::album_spec(&source.account, uid, ""))

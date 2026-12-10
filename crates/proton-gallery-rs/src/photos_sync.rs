@@ -502,7 +502,7 @@ mod tests {
         catalog.run(|conn| {
             conn.execute_batch(
                 "DROP TABLE photo_locations; DROP TABLE photos_album_pending; DROP TABLE photos_sync_active; DROP TABLE photos_pending;
-                 DROP TABLE photos_sync; DROP TABLE photos_removed;
+                 DROP TABLE photos_sync; DROP TABLE photos_removed; DROP TABLE server_hidden_albums;
                  PRAGMA user_version=12;",
             )?;
             Ok(())
