@@ -165,6 +165,8 @@ pub struct AuthService {
     config: RwLock<Option<proton_sdk::config::ProtonClientConfiguration>>,
     /// Reaches servers other than Proton; `None` signs in to Proton only.
     connector: Option<Arc<dyn ServerConnector>>,
+    /// The embedding host's album hiding, for a session it owns.
+    privacy: Option<Arc<dyn connector::AlbumPrivacy>>,
 }
 // Does not hold a session/HTTP client: the callback cannot create an Arc cycle.
 struct RefreshWriter {
@@ -203,12 +205,20 @@ impl AuthService {
             server: RwLock::new(None),
             config: RwLock::new(None),
             connector: None,
+            privacy: None,
         }
     }
     /// Let sign-ins and saved sessions reach servers other than Proton
     /// through `connector`. Without one, only Proton.
     pub fn with_connector(mut self, connector: Arc<dyn ServerConnector>) -> Self {
         self.connector = Some(connector);
+        self
+    }
+    /// Hide albums through `privacy`: for an embedding host whose session
+    /// is on a server that hides albums itself (see
+    /// [`embedded`](Self::embedded)), where no connector is involved.
+    pub fn with_album_privacy(mut self, privacy: Arc<dyn connector::AlbumPrivacy>) -> Self {
+        self.privacy = Some(privacy);
         self
     }
     /// Whether this service can sign in anywhere but Proton.
@@ -230,6 +240,23 @@ impl AuthService {
     /// for Proton.
     pub fn server(&self) -> Option<String> {
         self.server.read().unwrap().clone()
+    }
+    /// The album hiding `account`'s server offers: the embedding host's, or
+    /// the connector's. `Ok(None)` on Proton and on servers without it.
+    pub async fn album_privacy(
+        &self,
+        account: &Account,
+    ) -> Result<Option<Arc<dyn connector::AlbumPrivacy>>> {
+        if let Some(privacy) = &self.privacy {
+            return Ok(Some(privacy.clone()));
+        }
+        let (Some(connector), Some(server)) = (&self.connector, self.server()) else {
+            return Ok(None);
+        };
+        connector
+            .album_privacy(&server, &account.session)
+            .await
+            .map_err(AuthError)
     }
     /// The SDK configuration of the signed-in account, or Proton's when no
     /// one is signed in.

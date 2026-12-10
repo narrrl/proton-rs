@@ -350,17 +350,37 @@ impl App {
             self.ensure_current(generation)?;
             let photos =
                 proton_drive_rs::ProtonPhotosClient::from_drive_client(account.drive.clone());
-            let hidden = self
-                .catalog
-                .hidden_configuration_albums(account.id.clone())
-                .await?;
             let photos = &photos;
             let protect = async {
+                // On a server that hides albums itself, it and the
+                // configuration agree first; its hidden albums are missing
+                // from Proton's album list.
+                let mut server_hidden = Vec::new();
+                if let Some(privacy) = self.album_privacy(&account).await?
+                    && let Some(root) = photos
+                        .get_photos_root()
+                        .await
+                        .map_err(super::albums::album_failure("open Proton Photos"))?
+                {
+                    server_hidden = self
+                        .reconcile_server_hidden(
+                            &account,
+                            privacy.as_ref(),
+                            photos,
+                            root.uid.volume_id.as_str(),
+                        )
+                        .await?;
+                }
+                let hidden = self
+                    .catalog
+                    .hidden_configuration_albums(account.id.clone())
+                    .await?;
                 if hidden.iter().any(|album| album.photos_album) {
-                    let owned = photos
+                    let mut owned = photos
                         .enumerate_album_node_uids()
                         .await
                         .map_err(super::albums::album_failure("check hidden albums"))?;
+                    owned.extend(server_hidden);
                     for album in hidden.into_iter().filter(|album| album.photos_album) {
                         let uid =
                             NodeUid::new(album.volume.as_str().into(), album.node.as_str().into());

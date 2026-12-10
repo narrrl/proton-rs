@@ -4,6 +4,30 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## Albums hidden by the server - 2026-12-10
+
+proton-gallery-rs 0.2.1, proton-gallery-drive-rs 0.3.1 and
+proton-gallery-app-rs 0.3.1.
+
+### Added
+
+- `connector::AlbumPrivacy` in proton-gallery-drive-rs: a server that hides
+  albums itself, as Axion does, keeps a hidden album and its photos out of
+  every Proton listing. A connector offers it through
+  `ServerConnector::album_privacy` (default: none); an app that embeds the
+  gallery in its own session passes it to `App::open_embedded_with_privacy`
+  or `AuthService::with_album_privacy`.
+- On such a server the gallery hides an album on the server too. The gallery
+  configuration stays the record shared between devices: an album hidden or
+  shown in the app is hidden or shown on the server at the next
+  configuration sync, and one hidden or shown on the server (e.g. in its web
+  app) follows in the app. The first sync keeps every hide from both sides.
+- The album sync reads the server's hidden albums along with Proton's album
+  list, so they are not taken for deleted.
+- Catalog schema 15: `server_hidden_albums`, what the server hid when it last
+  agreed with the configuration (`Catalog::server_hidden_albums`,
+  `set_server_hidden_albums`).
+
 ## proton-sdk 0.15 and server connectors - 2026-12-08
 
 proton-gallery-drive-rs 0.3.0, proton-gallery-app-rs 0.3.0, proton-auth-rs

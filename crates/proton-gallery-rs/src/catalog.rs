@@ -29,6 +29,7 @@ const SCHEMA: Schema = Schema::new(&[
     Step::Sql(include_str!("schema_v12.sql")),
     Step::Sql(include_str!("schema_v13.sql")),
     Step::Sql(include_str!("schema_v14.sql")),
+    Step::Sql(include_str!("schema_v15.sql")),
 ])
 .application_id(APPLICATION_ID);
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;

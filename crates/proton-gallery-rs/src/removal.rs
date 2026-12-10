@@ -117,6 +117,7 @@ impl Catalog {
                 "DELETE FROM gallery_configuration WHERE account=?1",
                 "DELETE FROM gallery_configuration_imported WHERE account=?1",
                 "DELETE FROM gallery_visibility_verified WHERE account=?1",
+                "DELETE FROM server_hidden_albums WHERE account=?1",
                 "DELETE FROM gallery_event_cursors WHERE account=?1",
                 "DELETE FROM photos_removed WHERE account=?1",
             ] {

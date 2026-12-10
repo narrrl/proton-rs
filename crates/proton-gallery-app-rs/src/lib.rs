@@ -31,6 +31,7 @@ pub mod fixtures;
 pub mod library;
 pub mod media;
 pub mod places;
+mod server_hidden;
 pub mod sharing;
 pub mod sync;
 pub mod thumbnail_absence;
@@ -159,6 +160,29 @@ impl App {
         drive: proton_drive_rs::ProtonDriveClient,
         cancel: proton_gallery_rs::CancellationToken,
     ) -> Result<Self> {
+        Self::embed(data_dir, session, drive, cancel, None).await
+    }
+
+    /// [`open_embedded`](Self::open_embedded) for a session on a server that
+    /// hides albums itself, such as Axion: `privacy` is how the host reaches
+    /// that server's hidden albums.
+    pub async fn open_embedded_with_privacy(
+        data_dir: PathBuf,
+        session: proton_sdk::session::ProtonApiSession,
+        drive: proton_drive_rs::ProtonDriveClient,
+        cancel: proton_gallery_rs::CancellationToken,
+        privacy: Arc<dyn proton_gallery_drive_rs::connector::AlbumPrivacy>,
+    ) -> Result<Self> {
+        Self::embed(data_dir, session, drive, cancel, Some(privacy)).await
+    }
+
+    async fn embed(
+        data_dir: PathBuf,
+        session: proton_sdk::session::ProtonApiSession,
+        drive: proton_drive_rs::ProtonDriveClient,
+        cancel: proton_gallery_rs::CancellationToken,
+        privacy: Option<Arc<dyn proton_gallery_drive_rs::connector::AlbumPrivacy>>,
+    ) -> Result<Self> {
         struct HostVault;
         impl CredentialVault for HostVault {
             fn load(&self) -> proton_gallery_drive_rs::auth::Result<Option<Vec<u8>>> {
@@ -173,7 +197,10 @@ impl App {
                 Ok(())
             }
         }
-        let auth = AuthService::embedded(Arc::new(HostVault), session, drive, cancel).await?;
+        let mut auth = AuthService::embedded(Arc::new(HostVault), session, drive, cancel).await?;
+        if let Some(privacy) = privacy {
+            auth = auth.with_album_privacy(privacy);
+        }
         Self::open_with_auth(data_dir, auth).await
     }
 

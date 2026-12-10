@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "proton-gallery-app-rs"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "proton-gallery-drive-rs"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "hex",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "proton-gallery-rs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm 0.11.1",
  "async-trait",

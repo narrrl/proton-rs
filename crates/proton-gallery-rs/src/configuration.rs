@@ -412,6 +412,55 @@ impl Catalog {
         })
         .await
     }
+
+    /// The Photos albums the account's server had hidden when they were last
+    /// brought in line with the configuration
+    /// ([`set_server_hidden_albums`](Self::set_server_hidden_albums)).
+    pub async fn server_hidden_albums(&self, account: AccountId) -> Result<Vec<AlbumIdentity>> {
+        self.run(move |conn| {
+            let mut query = conn.prepare(
+                "SELECT volume,node FROM server_hidden_albums WHERE account=?1 ORDER BY volume,node",
+            )?;
+            let rows = query.query_map([account.as_str()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.map(|row| {
+                let (volume, node) = row?;
+                Ok(AlbumIdentity {
+                    volume: VolumeId::new(volume)?,
+                    node: NodeId::new(node)?,
+                    photos_album: true,
+                })
+            })
+            .collect()
+        })
+        .await
+    }
+
+    /// Remember `albums` as the ones the account's server hides, once the
+    /// configuration agrees with it.
+    pub async fn set_server_hidden_albums(
+        &self,
+        account: AccountId,
+        albums: Vec<AlbumIdentity>,
+    ) -> Result<()> {
+        self.run(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "DELETE FROM server_hidden_albums WHERE account=?1",
+                [account.as_str()],
+            )?;
+            for album in albums.iter().filter(|album| album.photos_album) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO server_hidden_albums(account,volume,node) VALUES(?1,?2,?3)",
+                    params![account.as_str(), album.volume.as_str(), album.node.as_str()],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
 }
 
 impl Catalog {
@@ -572,6 +621,37 @@ mod tests {
         assert!(
             first
                 .configuration_records(album.account)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn server_hidden_albums_are_replaced_and_forgotten_with_the_account() {
+        let catalog = Catalog::in_memory().await.unwrap();
+        let account = AccountId::new("account").unwrap();
+        let album = |node: &str| AlbumIdentity {
+            volume: VolumeId::new("volume").unwrap(),
+            node: NodeId::new(node).unwrap(),
+            photos_album: true,
+        };
+        catalog
+            .set_server_hidden_albums(account.clone(), vec![album("a"), album("b")])
+            .await
+            .unwrap();
+        catalog
+            .set_server_hidden_albums(account.clone(), vec![album("b")])
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog.server_hidden_albums(account.clone()).await.unwrap(),
+            [album("b")]
+        );
+        catalog.forget_account(account.clone()).await.unwrap();
+        assert!(
+            catalog
+                .server_hidden_albums(account)
                 .await
                 .unwrap()
                 .is_empty()
