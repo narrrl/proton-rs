@@ -4,6 +4,21 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## Filtered outlines - 2026-12-11
+
+proton-gallery-rs 0.2.2 and proton-gallery-app-rs 0.3.3.
+
+### Added
+
+- `OutlineFilter` keeps only some media of a view's outline. It can keep
+  photos, videos, screenshots (images named `Screenshot…`) or panoramas
+  (at least 2:1, shape known), and favorites. On the Photos timeline, it can
+  also keep only phone media Proton has no copy of yet, or only media in
+  Proton. The filter is applied in SQLite, as the favorites filter was.
+  Use `Catalog::timeline_outline_matching`, `Catalog::source_outline_matching`
+  and `App::outline_matching`. The functions that existed before keep their
+  signatures.
+
 ## Hidden albums stay listed - 2026-12-10
 
 proton-gallery-app-rs 0.3.2.

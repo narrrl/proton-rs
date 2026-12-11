@@ -38,7 +38,7 @@ pub mod thumbnail_absence;
 pub mod video;
 
 pub use account::{AccountState, SignInStage};
-pub use library::{MediaItem, Outline, View};
+pub use library::{KindFilter, MediaItem, Outline, OutlineFilter, StorageFilter, View};
 pub use sync::{PhotosSyncStatus, SyncProgress};
 
 /// A failure to show the user, or work that stopped on purpose.
