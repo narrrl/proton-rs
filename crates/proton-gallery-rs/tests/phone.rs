@@ -629,3 +629,158 @@ async fn the_outline_lists_the_timeline_in_page_order_with_known_shapes() {
     assert_eq!(names, sorted);
     assert_eq!(names[2], "r10", "name order, not time order");
 }
+
+#[tokio::test]
+async fn filtered_outlines_keep_only_the_chosen_kind_and_storage() {
+    use proton_gallery_rs::outline::{KindFilter, OutlineFilter, StorageFilter};
+    let (catalog, photos) = setup().await;
+    let photo = remote("r1", "IMG_1.jpg", 100);
+    let video = Asset {
+        kind: MediaKind::Video,
+        mime: "video/mp4".into(),
+        ..remote("r2", "VID_2.mp4", 200)
+    };
+    let screenshot = remote("r3", "Screenshot_20240101.png", 300);
+    let panorama = remote("r4", "PANO_4.jpg", 400);
+    for asset in [&photo, &video, &screenshot, &panorama] {
+        catalog
+            .add_to_source(photos.clone(), asset.clone())
+            .await
+            .unwrap();
+    }
+    catalog
+        .remember_shape(panorama.key.clone(), 4000, 1000)
+        .await
+        .unwrap();
+    catalog
+        .set_favorite(vec![photo.key.clone()], true)
+        .await
+        .unwrap();
+    let clip = PhoneMedia {
+        mime: "video/mp4".into(),
+        ..media("3", "clip.mp4", 250)
+    };
+    catalog
+        .phone_upsert(
+            1,
+            vec![
+                media("1", "IMG_1.jpg", 100),
+                media("2", "IMG_2.jpg", 150),
+                clip,
+            ],
+        )
+        .await
+        .unwrap();
+    let copy = BackupState::BackedUp {
+        volume: VolumeId::new("photos-volume").unwrap(),
+        node: NodeId::new("r1").unwrap(),
+    };
+    catalog
+        .phone_mark(
+            account(),
+            vec![
+                ("1".into(), copy),
+                ("2".into(), BackupState::Missing),
+                ("3".into(), BackupState::Missing),
+            ],
+        )
+        .await
+        .unwrap();
+
+    let phone = |id: &str| phone_key(id).unwrap();
+    let keys = |kind, storage, favorites| {
+        let catalog = &catalog;
+        let photos = photos.clone();
+        async move {
+            catalog
+                .timeline_outline_matching(
+                    Some(photos),
+                    Some(account()),
+                    OutlineFilter {
+                        kind,
+                        storage,
+                        favorites,
+                    },
+                )
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|e| e.key)
+                .collect::<Vec<_>>()
+        }
+    };
+    use KindFilter as K;
+    use StorageFilter as S;
+    // The backed-up phone copy of r1 shows once, as the Proton photo.
+    assert_eq!(keys(K::Any, S::Any, false).await.len(), 6);
+    assert_eq!(
+        keys(K::Any, S::PhoneOnly, false).await,
+        [phone("3"), phone("2")]
+    );
+    assert_eq!(
+        keys(K::Any, S::InProton, false).await,
+        [
+            panorama.key.clone(),
+            screenshot.key.clone(),
+            video.key.clone(),
+            photo.key.clone()
+        ]
+    );
+    assert_eq!(
+        keys(K::Videos, S::Any, false).await,
+        [phone("3"), video.key.clone()]
+    );
+    assert_eq!(
+        keys(K::Photos, S::Any, false).await,
+        [
+            panorama.key.clone(),
+            screenshot.key.clone(),
+            phone("2"),
+            photo.key.clone()
+        ]
+    );
+    assert_eq!(
+        keys(K::Screenshots, S::Any, false).await,
+        std::slice::from_ref(&screenshot.key)
+    );
+    // Only known shapes count: phone media is 4:3, r1 to r3 have none.
+    assert_eq!(
+        keys(K::Panoramas, S::Any, false).await,
+        std::slice::from_ref(&panorama.key)
+    );
+    assert_eq!(
+        keys(K::Any, S::Any, true).await,
+        std::slice::from_ref(&photo.key)
+    );
+    assert!(keys(K::Any, S::PhoneOnly, true).await.is_empty());
+    assert_eq!(keys(K::Videos, S::PhoneOnly, false).await, [phone("3")]);
+
+    // A source outline filters by kind and ignores storage.
+    let source = |filter| {
+        let catalog = &catalog;
+        let photos = photos.clone();
+        async move {
+            catalog
+                .source_outline_matching(photos, SortOrder::default(), filter, false)
+                .await
+                .unwrap()
+                .len()
+        }
+    };
+    assert_eq!(
+        source(OutlineFilter {
+            kind: K::Videos,
+            ..Default::default()
+        })
+        .await,
+        1
+    );
+    assert_eq!(
+        source(OutlineFilter {
+            storage: S::PhoneOnly,
+            ..Default::default()
+        })
+        .await,
+        4
+    );
+}

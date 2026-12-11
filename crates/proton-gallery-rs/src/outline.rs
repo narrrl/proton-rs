@@ -27,6 +27,54 @@ pub struct OutlineEntry {
     pub height: u32,
 }
 
+/// Which media of a view an outline keeps. The default keeps everything.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OutlineFilter {
+    pub kind: KindFilter,
+    pub storage: StorageFilter,
+    /// Only Proton favorites and favorites of the phone's own gallery.
+    pub favorites: bool,
+}
+
+impl OutlineFilter {
+    pub fn favorites(favorites: bool) -> Self {
+        Self {
+            favorites,
+            ..Self::default()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The kind of media an outline keeps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KindFilter {
+    #[default]
+    Any,
+    Photos,
+    Videos,
+    /// Images named like a screenshot (`Screenshot…`).
+    Screenshots,
+    /// Media at least twice as wide as tall, or twice as tall as wide. Media
+    /// of unknown shape is left out.
+    Panoramas,
+}
+
+/// Where the media of a Photos timeline is kept. Other views hold only one
+/// kind of source and ignore it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StorageFilter {
+    #[default]
+    Any,
+    /// Phone media that Proton holds no copy of yet.
+    PhoneOnly,
+    /// Media Proton holds.
+    InProton,
+}
+
 impl Catalog {
     /// The Photos timeline in the order of [`Catalog::timeline_window`].
     pub async fn timeline_outline(
@@ -34,7 +82,8 @@ impl Catalog {
         photos: Option<SourceId>,
         account: Option<AccountId>,
     ) -> Result<Vec<OutlineEntry>> {
-        self.timeline_outline_filtered(photos, account, false).await
+        self.timeline_outline_matching(photos, account, OutlineFilter::default())
+            .await
     }
 
     pub async fn timeline_favorites_outline(
@@ -42,16 +91,18 @@ impl Catalog {
         photos: Option<SourceId>,
         account: Option<AccountId>,
     ) -> Result<Vec<OutlineEntry>> {
-        self.timeline_outline_filtered(photos, account, true).await
+        self.timeline_outline_matching(photos, account, OutlineFilter::favorites(true))
+            .await
     }
 
-    async fn timeline_outline_filtered(
+    /// The Photos timeline, only the media `filter` keeps.
+    pub async fn timeline_outline_matching(
         &self,
         photos: Option<SourceId>,
         account: Option<AccountId>,
-        favorites: bool,
+        filter: OutlineFilter,
     ) -> Result<Vec<OutlineEntry>> {
-        let filter = favorite_filter(favorites);
+        let filter = filter_clause(&filter, true);
         let sql = format!(
             "SELECT m.account,m.volume,m.node,m.sort_time,s.width,s.height FROM memberships m
              LEFT JOIN media_shapes s ON (s.account,s.volume,s.node)=(m.account,m.volume,m.node)
@@ -72,7 +123,7 @@ impl Catalog {
         source: SourceId,
         order: SortOrder,
     ) -> Result<Vec<OutlineEntry>> {
-        self.source_outline_filtered(source, order, false, false)
+        self.source_outline_filtered(source, order, OutlineFilter::default(), false)
             .await
     }
 
@@ -81,7 +132,7 @@ impl Catalog {
         source: SourceId,
         order: SortOrder,
     ) -> Result<Vec<OutlineEntry>> {
-        self.source_outline_filtered(source, order, true, false)
+        self.source_outline_filtered(source, order, OutlineFilter::favorites(true), false)
             .await
     }
 
@@ -91,7 +142,20 @@ impl Catalog {
         order: SortOrder,
         favorites: bool,
     ) -> Result<Vec<OutlineEntry>> {
-        self.source_outline_filtered(source, order, favorites, true)
+        self.source_outline_filtered(source, order, OutlineFilter::favorites(favorites), true)
+            .await
+    }
+
+    /// One source in `order`, only the media `filter` keeps; with
+    /// `only_visible`, without media of hidden albums.
+    pub async fn source_outline_matching(
+        &self,
+        source: SourceId,
+        order: SortOrder,
+        filter: OutlineFilter,
+        only_visible: bool,
+    ) -> Result<Vec<OutlineEntry>> {
+        self.source_outline_filtered(source, order, filter, only_visible)
             .await
     }
 
@@ -99,10 +163,10 @@ impl Catalog {
         &self,
         source: SourceId,
         order: SortOrder,
-        favorites: bool,
+        filter: OutlineFilter,
         only_visible: bool,
     ) -> Result<Vec<OutlineEntry>> {
-        let filter = favorite_filter(favorites);
+        let filter = filter_clause(&filter, false);
         let (hidden, visibility) = if only_visible {
             (
                 crate::library::HIDDEN_SOURCES,
@@ -131,12 +195,42 @@ impl Catalog {
     }
 }
 
-fn favorite_filter(enabled: bool) -> &'static str {
-    if enabled {
-        "AND EXISTS(SELECT 1 FROM assets a WHERE (a.account,a.volume,a.node)=(m.account,m.volume,m.node) AND json_extract(a.payload,'$.favorite')=1)"
-    } else {
-        ""
+/// The SQL conditions of `filter` over membership `m` and shape `s`. Only
+/// fixed text, never a value from outside. `timeline` allows the storage
+/// filter, which only the Photos timeline mixes.
+fn filter_clause(filter: &OutlineFilter, timeline: bool) -> String {
+    let mut asset = Vec::new();
+    if filter.favorites {
+        asset.push("json_extract(a.payload,'$.favorite')=1");
     }
+    match filter.kind {
+        KindFilter::Any | KindFilter::Panoramas => {}
+        KindFilter::Photos => asset.push("json_extract(a.payload,'$.kind')='image'"),
+        KindFilter::Videos => asset.push("json_extract(a.payload,'$.kind')='video'"),
+        // LIKE ignores ASCII case.
+        KindFilter::Screenshots => asset.push(
+            "json_extract(a.payload,'$.kind')='image' AND json_extract(a.payload,'$.name') LIKE 'screenshot%'",
+        ),
+    }
+    let mut clause = String::new();
+    if !asset.is_empty() {
+        clause.push_str(
+            " AND EXISTS(SELECT 1 FROM assets a WHERE (a.account,a.volume,a.node)=(m.account,m.volume,m.node) AND ",
+        );
+        clause.push_str(&asset.join(" AND "));
+        clause.push(')');
+    }
+    if filter.kind == KindFilter::Panoramas {
+        clause.push_str(" AND (s.width>=2*s.height OR s.height>=2*s.width)");
+    }
+    if timeline {
+        match filter.storage {
+            StorageFilter::Any => {}
+            StorageFilter::PhoneOnly => clause.push_str(" AND m.source='phone'"),
+            StorageFilter::InProton => clause.push_str(" AND m.source<>'phone'"),
+        }
+    }
+    clause
 }
 
 fn read(

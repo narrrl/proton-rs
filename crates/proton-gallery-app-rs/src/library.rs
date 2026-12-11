@@ -10,6 +10,7 @@ use proton_gallery_rs::model::{
     AccountId, AssetKey, MediaKind, PageSize, SourceId, TimelineCursor,
 };
 use proton_gallery_rs::outline::OutlineEntry;
+pub use proton_gallery_rs::outline::{KindFilter, OutlineFilter, StorageFilter};
 
 /// A place in the library.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -188,6 +189,18 @@ impl App {
         favorites: bool,
         unlocked: bool,
     ) -> Result<Outline> {
+        self.outline_matching(view, OutlineFilter::favorites(favorites), unlocked)
+            .await
+    }
+
+    /// The outline of `view`, only the media `filter` keeps. The storage part
+    /// of the filter applies to the Photos timeline only.
+    pub async fn outline_matching(
+        &self,
+        view: View,
+        filter: OutlineFilter,
+        unlocked: bool,
+    ) -> Result<Outline> {
         let remote = matches!(
             view,
             View::Photos | View::PhotoAlbum(_) | View::DriveAlbum { .. }
@@ -196,15 +209,13 @@ impl App {
             self.require_gallery_visibility().await?;
         }
         let entries = if matches!(view, View::Photos) {
-            if favorites {
-                self.catalog
-                    .timeline_favorites_outline(self.photo_source().await?, self.auth.account_id())
-                    .await?
-            } else {
-                self.catalog
-                    .timeline_outline(self.photo_source().await?, self.auth.account_id())
-                    .await?
-            }
+            self.catalog
+                .timeline_outline_matching(
+                    self.photo_source().await?,
+                    self.auth.account_id(),
+                    filter,
+                )
+                .await?
         } else {
             let source = if let View::PhotoAlbum(id) = &view
                 && unlocked
@@ -238,15 +249,9 @@ impl App {
             match source {
                 Some(source) => {
                     let order = self.catalog.album_settings(source.clone()).await?.order;
-                    if remote && !unlocked {
-                        self.catalog
-                            .visible_source_outline(source, order, favorites)
-                            .await?
-                    } else if favorites {
-                        self.catalog.source_favorites_outline(source, order).await?
-                    } else {
-                        self.catalog.source_outline(source, order).await?
-                    }
+                    self.catalog
+                        .source_outline_matching(source, order, filter, remote && !unlocked)
+                        .await?
                 }
                 None => vec![],
             }
