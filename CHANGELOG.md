@@ -4,6 +4,25 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## Hidden albums come back - 2026-12-11
+
+proton-gallery-rs 0.2.2 and proton-gallery-app-rs 0.3.3.
+
+### Added
+
+- `Catalog::removed_photos` and `Catalog::forget_photo_removals` in
+  proton-gallery-rs.
+
+### Fixed
+
+- A gallery that recorded a hidden album or its photos as removed before
+  0.3.2 kept them out for good: the album never appeared, not even with
+  hidden albums unlocked, and photos added to it never showed in it. The
+  0.3.2 fix only stopped new such removals. Each album sync now takes the
+  album and its listed photos off the removed list when they read by ID,
+  untrashed, so the next sync after the update brings them back. Nothing
+  extra is asked of the server while the catalog holds no such removal.
+
 ## Hidden albums stay listed - 2026-12-10
 
 proton-gallery-app-rs 0.3.2.

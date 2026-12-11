@@ -91,9 +91,65 @@ impl App {
                 .enumerate_album(uid)
                 .await
                 .map_err(crate::sync::photos_error("read an album"))?;
+            self.forget_stale_removals(photos, &spec, &items).await?;
             let assets = self.album_assets(photos, account, items).await?;
             self.catalog.sync_photo_album(spec, assets).await?;
         }
+        Ok(())
+    }
+
+    /// Take an album and its listed photos off the catalog's removed list
+    /// when they read by ID, untrashed. A server that hides albums itself
+    /// (Axion) reports a hidden album and its photos as deleted, and
+    /// galleries before 0.3.2 recorded that, which kept them out of every
+    /// album sync since. The album was just read; its photos that the
+    /// catalog holds as removed are read again, so nothing is asked of the
+    /// server while the catalog holds no such removal.
+    async fn forget_stale_removals(
+        &self,
+        photos: &ProtonPhotosClient,
+        album: &SourceSpec,
+        items: &[proton_drive_rs::AlbumItem],
+    ) -> Result<()> {
+        let mut nodes = vec![album.root.clone()];
+        for item in items {
+            if item.uid.volume_id.as_str() == album.volume.as_str() {
+                nodes.push(NodeId::new(item.uid.link_id.as_str())?);
+            }
+        }
+        let removed = self
+            .catalog
+            .removed_photos(album.account.clone(), album.volume.clone(), nodes)
+            .await?;
+        if removed.is_empty() {
+            return Ok(());
+        }
+        let mut readable = Vec::with_capacity(removed.len());
+        let mut uids = Vec::with_capacity(removed.len());
+        for node in removed {
+            if node == album.root {
+                readable.push(node);
+            } else {
+                uids.push(NodeUid::new(
+                    album.volume.as_str().into(),
+                    node.as_str().into(),
+                ));
+            }
+        }
+        for batch in uids.chunks(100) {
+            let nodes = photos
+                .enumerate_nodes(batch)
+                .await
+                .map_err(crate::sync::photos_error("check removed album photos"))?;
+            for node in nodes.into_iter().filter(|node| !node.trashed) {
+                readable.push(NodeId::new(node.uid.link_id.as_str())?);
+            }
+        }
+        let forgotten = self
+            .catalog
+            .forget_photo_removals(album.account.clone(), album.volume.clone(), readable)
+            .await?;
+        tracing::info!("Brought back {forgotten} album items recorded as removed");
         Ok(())
     }
 

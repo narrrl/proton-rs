@@ -150,6 +150,64 @@ impl Catalog {
         }).await
     }
 
+    /// Which of `nodes` in `volume` the catalog holds as removed.
+    pub async fn removed_photos(
+        &self,
+        account: AccountId,
+        volume: VolumeId,
+        nodes: Vec<NodeId>,
+    ) -> Result<Vec<NodeId>> {
+        if nodes.len() > 200_000 {
+            return Err(Error::Invalid("too many items requested".into()));
+        }
+        self.run(move |conn| {
+            let mut removed = conn.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM photos_removed WHERE (account,volume,node)=(?1,?2,?3))",
+            )?;
+            let mut found = Vec::new();
+            for node in nodes {
+                let key = params![account.as_str(), volume.as_str(), node.as_str()];
+                if removed.query_row(key, |r| r.get::<_, bool>(0))? {
+                    found.push(node);
+                }
+            }
+            Ok(found)
+        })
+        .await
+    }
+
+    /// Take `nodes` in `volume` off the removed list, so album syncs and
+    /// events bring them back. Only for nodes read by ID, untrashed, after
+    /// their removal was recorded: a server that hides albums itself reports
+    /// a hidden album and its photos as deleted, and galleries before
+    /// proton-gallery-app-rs 0.3.2 recorded that.
+    pub async fn forget_photo_removals(
+        &self,
+        account: AccountId,
+        volume: VolumeId,
+        nodes: Vec<NodeId>,
+    ) -> Result<u64> {
+        if nodes.len() > 200_000 {
+            return Err(Error::Invalid("too many items requested".into()));
+        }
+        self.run(move |conn| {
+            let tx = conn.transaction()?;
+            let mut forgotten = 0;
+            {
+                let mut forget = tx.prepare_cached(
+                    "DELETE FROM photos_removed WHERE (account,volume,node)=(?1,?2,?3)",
+                )?;
+                for node in &nodes {
+                    let key = params![account.as_str(), volume.as_str(), node.as_str()];
+                    forgotten += forget.execute(key)?;
+                }
+            }
+            tx.commit()?;
+            Ok(forgotten as u64)
+        })
+        .await
+    }
+
     /// A complete listing supplies the membership truth and queues metadata.
     /// Known metadata stays available while work is pending.
     pub async fn commit_photos_listing(
@@ -632,6 +690,72 @@ mod tests {
         let renamed = revision(&catalog).await;
         catalog.forget_photo_album(album.id.clone()).await.unwrap();
         assert!(revision(&catalog).await > renamed, "the album was removed");
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_removal_lets_the_album_sync_bring_it_back() {
+        let catalog = Catalog::in_memory().await.unwrap();
+        let original = SyntheticSource::new(2).unwrap();
+        let source = original.spec().clone();
+        indexer::scan(
+            &catalog,
+            &original,
+            false,
+            &crate::CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let photo = original.asset(0).unwrap();
+        let album = SourceSpec {
+            id: SourceId::new("hidden-album").unwrap(),
+            root: NodeId::new("album-node").unwrap(),
+            ..source.clone()
+        };
+        seed(&catalog, &source, "e1").await;
+        // A server that hides albums reported the album and its photo as
+        // deleted, and an older gallery recorded both as removed.
+        let removed = vec![
+            PhotoChange::Removed(album.root.clone()),
+            PhotoChange::Removed(photo.key.node.clone()),
+        ];
+        catalog
+            .commit_photos_events(
+                source.clone(),
+                Some("e1".into()),
+                "e2".into(),
+                removed,
+                false,
+            )
+            .await
+            .unwrap();
+        catalog
+            .sync_photo_album(album.clone(), vec![photo.clone()])
+            .await
+            .unwrap();
+        assert_eq!(catalog.source_count(album.id.clone()).await.unwrap(), 0);
+
+        let asked = vec![
+            album.root.clone(),
+            photo.key.node.clone(),
+            original.asset(1).unwrap().key.node,
+        ];
+        let found = catalog
+            .removed_photos(source.account.clone(), source.volume.clone(), asked)
+            .await
+            .unwrap();
+        assert_eq!(found, [album.root.clone(), photo.key.node.clone()]);
+        let forgotten = catalog
+            .forget_photo_removals(source.account.clone(), source.volume.clone(), found)
+            .await
+            .unwrap();
+        assert_eq!(forgotten, 2);
+
+        catalog
+            .sync_photo_album(album.clone(), vec![photo.clone()])
+            .await
+            .unwrap();
+        assert_eq!(catalog.source_count(album.id.clone()).await.unwrap(), 1);
     }
 
     #[tokio::test]
