@@ -4,7 +4,10 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
-## Unreleased
+## Hiding photo by photo, and the hidden trash - 2026-12-12
+
+proton-gallery-rs 0.2.3, proton-gallery-drive-rs 0.3.2 and
+proton-gallery-app-rs 0.3.4.
 
 ### Added
 
