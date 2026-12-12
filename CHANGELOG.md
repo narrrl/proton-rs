@@ -18,6 +18,18 @@ follow semantic versioning.
   logged.
 - `AlbumPrivacy::hidden_trash` and `App::server_hidden_trash`: trashed
   photos of hidden albums, which Proton's trash listing leaves out.
+- `Catalog::removed_photos` and `Catalog::forget_photo_removals` in
+  proton-gallery-rs.
+
+### Fixed
+
+- A gallery that recorded a hidden album or its photos as removed before
+  0.3.2 kept them out for good: the album never appeared, not even with
+  hidden albums unlocked, and photos added to it never showed in it. The
+  0.3.2 fix only stopped new such removals. Each album sync now takes the
+  album and its listed photos off the removed list when they read by ID,
+  untrashed, so the next sync after the update brings them back. Nothing
+  extra is asked of the server while the catalog holds no such removal.
 
 ## Filtered outlines - 2026-12-11
 
