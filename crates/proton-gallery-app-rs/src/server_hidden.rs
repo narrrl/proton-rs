@@ -9,7 +9,7 @@
 //! it, and a hide or show made on the server (e.g. in its web app) comes
 //! back into it.
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proton_drive_rs::ProtonPhotosClient;
 use proton_gallery_drive_rs::auth::Account;
@@ -62,6 +62,46 @@ pub(crate) fn plan(
     steps
 }
 
+/// Sentences for the user about the server's album hiding, each said once
+/// per album and outcome while the app runs.
+#[derive(Debug, Default)]
+pub(crate) struct Notices {
+    pending: Vec<String>,
+    said: BTreeMap<AlbumIdentity, Outcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Outcome {
+    Refused(&'static str),
+    Skipped(usize),
+}
+
+impl Notices {
+    fn report(&mut self, album: &AlbumIdentity, outcome: Option<Outcome>) {
+        let Some(outcome) = outcome else {
+            self.said.remove(album);
+            return;
+        };
+        if self.said.get(album) == Some(&outcome) {
+            return;
+        }
+        self.pending.push(match &outcome {
+            Outcome::Refused(reason) => format!(
+                "A hidden album isn’t hidden on the server yet, so other apps still show it. {reason}"
+            ),
+            Outcome::Skipped(1) => "A hidden album is hidden on the server, but 1 of its photos \
+                 couldn’t be hidden there and stays in the timeline in other apps. Shared photos \
+                 can’t be hidden."
+                .to_owned(),
+            Outcome::Skipped(count) => format!(
+                "A hidden album is hidden on the server, but {count} of its photos couldn’t be \
+                 hidden there and stay in the timeline in other apps. Shared photos can’t be hidden."
+            ),
+        });
+        self.said.insert(album.clone(), outcome);
+    }
+}
+
 fn identity(uid: &NodeUid) -> Result<AlbumIdentity> {
     Ok(AlbumIdentity {
         volume: VolumeId::new(uid.volume_id.as_str())?,
@@ -75,6 +115,20 @@ fn uid(album: &AlbumIdentity) -> NodeUid {
 }
 
 impl App {
+    /// What the server's album hiding has to tell the user since the last
+    /// call: an album it refused to hide, or photos it left in the
+    /// timeline. Each is said once while the app runs; empty on Proton.
+    pub fn take_server_hiding_notices(&self) -> Vec<String> {
+        std::mem::take(&mut self.server_hiding.lock().expect("notices").pending)
+    }
+
+    fn report_server_hiding(&self, album: &AlbumIdentity, outcome: Option<Outcome>) {
+        self.server_hiding
+            .lock()
+            .expect("notices")
+            .report(album, outcome);
+    }
+
     /// The account server's album hiding, if it has one.
     pub(crate) async fn album_privacy(
         &self,
@@ -138,22 +192,28 @@ impl App {
 
         for (album, step) in plan(&configured, &server, &agreed) {
             match step {
-                Step::HideOnServer | Step::ShowOnServer => {
-                    let hidden = step == Step::HideOnServer;
-                    match privacy.set_hidden(&uid(&album), hidden).await {
-                        Ok(()) if hidden => {
-                            server.insert(album);
-                        }
-                        Ok(()) => {
-                            server.remove(&album);
-                        }
-                        // A shared album stays hidden in the app only; the
-                        // next sync tries again.
-                        Err(error) => {
-                            tracing::warn!("Couldn’t change an album on the server: {error}")
-                        }
+                Step::HideOnServer => match privacy.hide(&uid(&album)).await {
+                    Ok(skipped) => {
+                        let outcome = (skipped > 0).then_some(Outcome::Skipped(skipped));
+                        self.report_server_hiding(&album, outcome);
+                        server.insert(album);
                     }
-                }
+                    // A shared album stays hidden in the app only; the next
+                    // sync tries again.
+                    Err(error) => {
+                        tracing::warn!("Couldn’t hide an album on the server: {error}");
+                        self.report_server_hiding(&album, Some(Outcome::Refused(error)));
+                    }
+                },
+                Step::ShowOnServer => match privacy.set_hidden(&uid(&album), false).await {
+                    Ok(()) => {
+                        self.report_server_hiding(&album, None);
+                        server.remove(&album);
+                    }
+                    Err(error) => {
+                        tracing::warn!("Couldn’t show an album on the server: {error}")
+                    }
+                },
                 Step::HideHere | Step::ShowHere => {
                     self.set_hidden_here(account, photos, &album, step == Step::HideHere)
                         .await?;
@@ -228,6 +288,21 @@ mod tests {
 
     fn set(nodes: &[&str]) -> BTreeSet<AlbumIdentity> {
         nodes.iter().map(|node| album(node)).collect()
+    }
+
+    #[test]
+    fn notices_are_said_once_per_album_and_outcome() {
+        let mut notices = Notices::default();
+        notices.report(&album("a"), Some(Outcome::Skipped(2)));
+        notices.report(&album("a"), Some(Outcome::Skipped(2)));
+        assert_eq!(notices.pending.len(), 1);
+        assert!(notices.pending[0].contains("2 of its photos"));
+        notices.report(&album("a"), Some(Outcome::Refused("No.")));
+        assert_eq!(notices.pending.len(), 2);
+        notices.report(&album("a"), None);
+        notices.report(&album("a"), Some(Outcome::Refused("No.")));
+        assert_eq!(notices.pending.len(), 3);
+        assert!(notices.pending[2].ends_with("No."));
     }
 
     #[test]

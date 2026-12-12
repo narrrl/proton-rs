@@ -4,6 +4,19 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## Unreleased
+
+### Added
+
+- `AlbumPrivacy::hide` hides an album and leaves photos that cannot be
+  hidden in the timeline, returning how many. Its default keeps the old all
+  or nothing `set_hidden(true)`, so connectors that do not override it work
+  as before.
+- `App::take_server_hiding_notices`: sentences for the user when the server
+  refused to hide an album, or left some of its photos in the timeline.
+  Each is said once per album and outcome. Before, a refusal was only
+  logged.
+
 ## Filtered outlines - 2026-12-11
 
 proton-gallery-rs 0.2.2 and proton-gallery-app-rs 0.3.3.
