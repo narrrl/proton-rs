@@ -16,6 +16,8 @@ follow semantic versioning.
   refused to hide an album, or left some of its photos in the timeline.
   Each is said once per album and outcome. Before, a refusal was only
   logged.
+- `AlbumPrivacy::hidden_trash` and `App::server_hidden_trash`: trashed
+  photos of hidden albums, which Proton's trash listing leaves out.
 
 ## Filtered outlines - 2026-12-11
 

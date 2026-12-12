@@ -129,6 +129,19 @@ impl App {
             .report(album, outcome);
     }
 
+    /// Trashed photos of the server's hidden albums in photos volume
+    /// `volume`; empty on a server that hides none itself.
+    pub async fn server_hidden_trash(
+        &self,
+        account: &Account,
+        volume: &str,
+    ) -> Result<Vec<NodeUid>> {
+        match self.album_privacy(account).await? {
+            Some(privacy) => privacy.hidden_trash(volume).await.map_err(Error::message),
+            None => Ok(vec![]),
+        }
+    }
+
     /// The account server's album hiding, if it has one.
     pub(crate) async fn album_privacy(
         &self,

@@ -96,6 +96,14 @@ pub trait AlbumPrivacy: Send + Sync {
     async fn hide(&self, album: &NodeUid) -> Result<usize, &'static str> {
         self.set_hidden(album, true).await.map(|()| 0)
     }
+
+    /// The trashed photos of hidden albums in photos volume `volume`, which
+    /// Proton's trash listing leaves out. Restoring one puts it back into
+    /// its hidden album. The default lists none.
+    async fn hidden_trash(&self, volume: &str) -> Result<Vec<NodeUid>, &'static str> {
+        let _ = volume;
+        Ok(Vec::new())
+    }
 }
 
 /// Proton's connection: the app's configuration as it is.
