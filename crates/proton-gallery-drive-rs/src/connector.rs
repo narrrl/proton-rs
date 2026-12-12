@@ -88,6 +88,22 @@ pub trait AlbumPrivacy: Send + Sync {
     /// Hide `album` or show it again. Setting the value it already has does
     /// nothing. A shared album cannot be hidden.
     async fn set_hidden(&self, album: &NodeUid, hidden: bool) -> Result<(), &'static str>;
+
+    /// Hide `album`, leaving photos that cannot be hidden (shared ones, for
+    /// example) in the timeline instead of refusing. Returns how many
+    /// stayed there. The default hides all or nothing with
+    /// [`set_hidden`](Self::set_hidden).
+    async fn hide(&self, album: &NodeUid) -> Result<usize, &'static str> {
+        self.set_hidden(album, true).await.map(|()| 0)
+    }
+
+    /// The trashed photos of hidden albums in photos volume `volume`, which
+    /// Proton's trash listing leaves out. Restoring one puts it back into
+    /// its hidden album. The default lists none.
+    async fn hidden_trash(&self, volume: &str) -> Result<Vec<NodeUid>, &'static str> {
+        let _ = volume;
+        Ok(Vec::new())
+    }
 }
 
 /// Proton's connection: the app's configuration as it is.

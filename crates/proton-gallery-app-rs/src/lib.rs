@@ -108,6 +108,9 @@ pub struct App {
     generation: AtomicU64,
     /// Photos Proton said have no thumbnail ([`thumbnail_absence`]).
     thumbnail_absence: std::sync::Mutex<thumbnail_absence::ThumbnailAbsence>,
+    /// What the server's album hiding has to tell the user
+    /// ([`App::take_server_hiding_notices`]).
+    server_hiding: std::sync::Mutex<server_hidden::Notices>,
     root: PathBuf,
 }
 
@@ -240,6 +243,7 @@ impl App {
             cleanup: RwLock::new(cleanup),
             generation: AtomicU64::new(0),
             thumbnail_absence: Default::default(),
+            server_hiding: Default::default(),
             root,
         })
     }
