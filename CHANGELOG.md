@@ -4,6 +4,30 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## Faster Places and folder walks - 2026-12-14
+
+proton-drive-tree-rs 0.3.1, proton-gallery-rs 0.2.4 and
+proton-gallery-app-rs 0.3.5.
+
+### Changed
+
+- **A folder walk no longer waits a level at a time.** `walk` in
+  proton-drive-tree-rs keeps up to `WalkOptions::concurrency` listings in
+  flight and lists a folder as soon as its parent's listing returns, so one
+  slow folder holds up only its own children. The result keeps its
+  breadth-first order.
+- **Places reads the catalog in one query.** `Catalog::location_index`
+  returns every located photo and every photo that needs no lookup.
+  `App::places_scan` hands the located photos back at once in
+  `PlacesScan::located`, and `App::places_batch` reads only the photos still
+  missing, so a scan of an unchanged library reads nothing.
+
+### Added
+
+- Failed location lookups are recorded (catalog schema v16) and tried again
+  after ten minutes, doubling up to a week. `App::places_scan_retrying`
+  reads them again at once, for a Retry the viewer asked for.
+
 ## Hiding photo by photo, and the hidden trash - 2026-12-12
 
 proton-gallery-rs 0.2.3, proton-gallery-drive-rs 0.3.2 and
