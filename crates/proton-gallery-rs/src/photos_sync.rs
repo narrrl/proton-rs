@@ -559,7 +559,7 @@ mod tests {
         // The fixture contains exactly the tables and records an upgrade from v12 sees.
         catalog.run(|conn| {
             conn.execute_batch(
-                "DROP TABLE photo_locations; DROP TABLE photos_album_pending; DROP TABLE photos_sync_active; DROP TABLE photos_pending;
+                "DROP TABLE photo_location_failures; DROP TABLE photo_locations; DROP TABLE photos_album_pending; DROP TABLE photos_sync_active; DROP TABLE photos_pending;
                  DROP TABLE photos_sync; DROP TABLE photos_removed; DROP TABLE server_hidden_albums;
                  PRAGMA user_version=12;",
             )?;
