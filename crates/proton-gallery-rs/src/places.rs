@@ -533,6 +533,33 @@ use crate::catalog::Catalog;
 use crate::model::AssetKey;
 use rusqlite::{OptionalExtension, params};
 
+/// What [`Catalog::location_index`] read, keyed by node id within the one
+/// account and volume asked about.
+#[derive(Debug, Default, Clone)]
+pub struct LocationIndex {
+    /// Where each photo with a known location was taken.
+    pub located: HashMap<String, KnownLocation>,
+    /// The photos that need no lookup now. Every photo in `located` is here.
+    pub settled: HashSet<String>,
+}
+
+/// One located photo of a [`LocationIndex`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnownLocation {
+    pub at: Coordinates,
+    /// The photo's file name.
+    pub name: String,
+}
+
+/// Seconds until a photo whose location failed `attempts` times is tried
+/// again: ten minutes, doubling, at most a week.
+pub fn location_retry_delay(attempts: i64) -> i64 {
+    const FIRST: i64 = 600;
+    const MOST: i64 = 7 * 24 * 3600;
+    let doublings = (attempts - 1).clamp(0, 20) as u32;
+    FIRST.saturating_mul(1 << doublings).min(MOST)
+}
+
 impl Catalog {
     /// Recheck visibility for a batch even when its input outline predates a
     /// visibility change. Removed assets are excluded by the same lookup.
@@ -597,12 +624,129 @@ impl Catalog {
         .await
     }
 
+    /// Everything Places already knows about one account's photos volume, in
+    /// one read: where each located photo was taken, and which photos need no
+    /// lookup — read at their current revision (with or without a location),
+    /// not images, or failed recently enough to be left alone until
+    /// `retry_after`. Unlike [`Self::photo_locations`] it costs one query, not
+    /// one per photo.
+    pub async fn location_index(
+        &self,
+        account: String,
+        volume: String,
+        retry_after: i64,
+    ) -> Result<LocationIndex> {
+        self.run(move |conn| {
+            let mut index = LocationIndex::default();
+            let mut located = conn.prepare_cached(&format!(
+                "SELECT l.node, l.latitude, l.longitude, json_extract(a.payload,'$.name') FROM photo_locations l
+                 JOIN assets a ON (a.account,a.volume,a.node)=(l.account,l.volume,l.node)
+                 WHERE l.account=?1 AND l.volume=?2
+                     AND json_extract(a.payload,'$.revision') IS l.revision AND {}",
+                crate::phone::not_hidden("a"),
+            ))?;
+            let rows = located.query_map(params![account, volume], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<f64>>(1)?,
+                    row.get::<_, Option<f64>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (node, latitude, longitude, name) = row?;
+                if let Some(at) = latitude
+                    .zip(longitude)
+                    .and_then(|(latitude, longitude)| Coordinates::new(latitude, longitude))
+                {
+                    index.located.insert(
+                        node.clone(),
+                        KnownLocation {
+                            at,
+                            name: name.unwrap_or_default(),
+                        },
+                    );
+                }
+                index.settled.insert(node);
+            }
+            let mut skipped = conn.prepare_cached(
+                "SELECT node FROM assets
+                 WHERE account=?1 AND volume=?2 AND json_extract(payload,'$.kind') IS NOT 'image'
+                 UNION
+                 SELECT f.node FROM photo_location_failures f
+                 JOIN assets a ON (a.account,a.volume,a.node)=(f.account,f.volume,f.node)
+                 WHERE f.account=?1 AND f.volume=?2 AND f.retry_at > ?3
+                     AND json_extract(a.payload,'$.revision') IS f.revision",
+            )?;
+            for node in skipped.query_map(params![account, volume, retry_after], |row| {
+                row.get::<_, String>(0)
+            })? {
+                index.settled.insert(node?);
+            }
+            Ok(index)
+        })
+        .await
+    }
+
+    /// Note photos whose location could not be read, so Places leaves them
+    /// alone for a while: ten minutes after the first failure, doubling each
+    /// time up to a week. `now` is in Unix seconds.
+    pub async fn store_location_failures(
+        &self,
+        failures: Vec<(AssetKey, Option<String>)>,
+        now: i64,
+    ) -> Result<()> {
+        if failures.is_empty() {
+            return Ok(());
+        }
+        self.run(move |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut attempts = tx.prepare_cached(
+                    "SELECT attempts FROM photo_location_failures
+                     WHERE (account,volume,node)=(?1,?2,?3) AND revision IS ?4",
+                )?;
+                let mut store = tx.prepare_cached(
+                    "INSERT INTO photo_location_failures(account,volume,node,revision,attempts,retry_at)
+                     SELECT ?1,?2,?3,?4,?5,?6 FROM assets WHERE (account,volume,node)=(?1,?2,?3)
+                     ON CONFLICT(account,volume,node) DO UPDATE SET
+                        revision=excluded.revision, attempts=excluded.attempts, retry_at=excluded.retry_at",
+                )?;
+                for (key, revision) in failures {
+                    let before: i64 = attempts
+                        .query_row(
+                            params![key.account.as_str(), key.volume.as_str(), key.node.as_str(), revision],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                        .unwrap_or(0);
+                    let tries = before + 1;
+                    store.execute(params![
+                        key.account.as_str(), key.volume.as_str(), key.node.as_str(), revision,
+                        tries, now + location_retry_delay(tries)
+                    ])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn store_photo_locations(
         &self,
         locations: Vec<(AssetKey, Option<String>, Option<Coordinates>)>,
     ) -> Result<()> {
         self.run(move |conn| {
             let tx = conn.transaction()?;
+            {
+                let mut forget = tx.prepare_cached(
+                    "DELETE FROM photo_location_failures WHERE (account,volume,node)=(?1,?2,?3)",
+                )?;
+                for (key, _, _) in &locations {
+                    forget.execute(params![key.account.as_str(), key.volume.as_str(), key.node.as_str()])?;
+                }
+            }
             {
                 let mut statement = tx.prepare_cached(
                     "INSERT INTO photo_locations(account,volume,node,revision,latitude,longitude)
@@ -677,6 +821,116 @@ mod map_tests {
         );
         bytes[36] = b'?';
         assert_eq!(embedded_coordinates(&bytes), None);
+    }
+
+    #[test]
+    fn a_failed_location_waits_longer_each_time_up_to_a_week() {
+        assert_eq!(location_retry_delay(1), 600);
+        assert_eq!(location_retry_delay(2), 1200);
+        assert_eq!(location_retry_delay(5), 9600);
+        assert_eq!(location_retry_delay(30), 7 * 24 * 3600);
+        assert_eq!(location_retry_delay(0), 600);
+    }
+
+    #[tokio::test]
+    async fn the_location_index_settles_read_skipped_and_recently_failed_photos() {
+        use crate::model::{
+            AccountId, MediaKind, NodeId, RevisionId, SourceId, SourceSpec, VolumeId,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(dir.path().join("catalog.db")).await.unwrap();
+        let account = AccountId::new("test-account").unwrap();
+        let volume = VolumeId::new("test-volume").unwrap();
+        let album = SourceSpec {
+            id: SourceId::new("album").unwrap(),
+            account: account.clone(),
+            volume: volume.clone(),
+            root: NodeId::new("album").unwrap(),
+            label: "Photo album".into(),
+        };
+        let key = |node: &str| AssetKey {
+            account: account.clone(),
+            volume: volume.clone(),
+            node: NodeId::new(node).unwrap(),
+        };
+        let asset = |node: &str, kind: MediaKind| crate::model::Asset {
+            key: key(node),
+            name: format!("{node}.jpg"),
+            kind,
+            mime: "image/jpeg".into(),
+            revision: Some(RevisionId::new("one").unwrap()),
+            size_bytes: Some(64),
+            sort_time: 1,
+            favorite: false,
+        };
+        catalog
+            .sync_photo_album(
+                album,
+                vec![
+                    asset("paris", MediaKind::Image),
+                    asset("nowhere", MediaKind::Image),
+                    asset("clip", MediaKind::Video),
+                    asset("broken", MediaKind::Image),
+                    asset("unread", MediaKind::Image),
+                ],
+            )
+            .await
+            .unwrap();
+        let paris = Coordinates::new(48.86, 2.35);
+        catalog
+            .store_photo_locations(vec![
+                (key("paris"), Some("one".into()), paris),
+                (key("nowhere"), Some("one".into()), None),
+            ])
+            .await
+            .unwrap();
+        catalog
+            .store_location_failures(vec![(key("broken"), Some("one".into()))], 1_000)
+            .await
+            .unwrap();
+        let index = |at: i64| catalog.location_index(account.to_string(), volume.to_string(), at);
+
+        let soon = index(1_000).await.unwrap();
+        assert_eq!(soon.located.len(), 1);
+        assert_eq!(soon.located["paris"].at, paris.unwrap());
+        assert_eq!(soon.located["paris"].name, "paris.jpg");
+        let mut settled: Vec<_> = soon.settled.iter().map(String::as_str).collect();
+        settled.sort_unstable();
+        assert_eq!(settled, ["broken", "clip", "nowhere", "paris"]);
+
+        // Past the retry time the failed photo is due again.
+        let later = index(1_000 + location_retry_delay(1)).await.unwrap();
+        assert!(!later.settled.contains("broken"));
+
+        // A second failure waits twice as long; a success forgets the failures.
+        catalog
+            .store_location_failures(vec![(key("broken"), Some("one".into()))], 2_000)
+            .await
+            .unwrap();
+        assert!(index(2_000 + 600).await.unwrap().settled.contains("broken"));
+        assert!(
+            !index(2_000 + 1_200)
+                .await
+                .unwrap()
+                .settled
+                .contains("broken")
+        );
+        catalog
+            .store_photo_locations(vec![(key("broken"), Some("one".into()), None)])
+            .await
+            .unwrap();
+        let failures: i64 = catalog
+            .run(|conn| {
+                Ok(
+                    conn.query_row("SELECT COUNT(*) FROM photo_location_failures", [], |r| {
+                        r.get(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(failures, 0);
     }
 
     #[tokio::test]

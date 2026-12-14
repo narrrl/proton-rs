@@ -1,4 +1,13 @@
 //! Incremental location indexing of the visible Proton Photos timeline.
+//!
+//! What was read once stays read: [`App::places_scan`] hands back every photo
+//! whose location the catalog holds at its current revision, from one query,
+//! and [`App::places_batch`] only ever reads the photos still missing. A scan
+//! of a library that has not changed reads nothing, so opening Places after a
+//! sync costs one query, not a walk through the whole timeline. A photo whose
+//! location could not be read is left alone for a while (see
+//! [`proton_gallery_rs::places::location_retry_delay`]) unless the scan is
+//! started with [`App::places_scan_retrying`].
 use crate::{App, Error, Generation, Outline, Result, View};
 use futures_util::{StreamExt, stream};
 use proton_gallery_rs::model::{Asset, MediaKind};
@@ -15,8 +24,21 @@ static EXIF_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4)
 #[derive(Debug)]
 pub struct PlacesScan {
     pub outline: Arc<Outline>,
+    /// The photos of `outline` already located, in its order. A front end
+    /// shows these at once; the batches only add to them.
+    pub located: Vec<LocatedPhoto>,
+    /// Per index of `outline`: whether it still has to be read. The batches
+    /// read these and skip the rest.
+    pending: Vec<bool>,
     generation: Generation,
     demo: bool,
+}
+
+impl PlacesScan {
+    /// How many photos the batches still have to read.
+    pub fn pending(&self) -> usize {
+        self.pending.iter().filter(|pending| **pending).count()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -31,11 +53,25 @@ pub struct LocatedPhoto {
 pub struct PlacesBatch {
     pub photos: Vec<LocatedPhoto>,
     pub next: usize,
+    /// How many pending photos this batch read, located or not.
+    pub read: usize,
     pub failed: usize,
 }
 
 impl App {
+    /// Places as the catalog knows it, and what is left to read. Photos
+    /// whose location failed recently are not read again yet.
     pub async fn places_scan(&self) -> Result<PlacesScan> {
+        self.scan_places(false).await
+    }
+
+    /// [`Self::places_scan`], reading again the photos that failed, as a
+    /// Retry the viewer asked for.
+    pub async fn places_scan_retrying(&self) -> Result<PlacesScan> {
+        self.scan_places(true).await
+    }
+
+    async fn scan_places(&self, retry: bool) -> Result<PlacesScan> {
         let generation = self.generation();
         let account = self.auth.account().await?;
         let volume = self.photos_volume(&account.id).await?;
@@ -49,24 +85,67 @@ impl App {
                 outline.times.push(visible.times[index]);
             }
         }
+        let index = match volume.as_ref() {
+            Some(volume) => {
+                self.catalog
+                    .location_index(
+                        account.id.to_string(),
+                        volume.to_string(),
+                        if retry { i64::MAX } else { unix_now() },
+                    )
+                    .await?
+            }
+            None => Default::default(),
+        };
+        let mut located = Vec::new();
+        let pending = outline
+            .keys
+            .iter()
+            .enumerate()
+            .map(|(position, key)| {
+                if let Some(known) = index.located.get(key.node.as_str()) {
+                    located.push(LocatedPhoto {
+                        index: position,
+                        name: known.name.clone(),
+                        coordinates: known.at,
+                        place: proton_gallery_rs::places::nearest(
+                            known.at.latitude,
+                            known.at.longitude,
+                        )
+                        .map(|city| city.name.to_owned()),
+                    });
+                }
+                !index.settled.contains(key.node.as_str())
+            })
+            .collect();
         self.ensure_current(generation)?;
         Ok(PlacesScan {
             outline: Arc::new(outline),
+            located,
+            pending,
             generation,
             demo: false,
         })
     }
 
     pub async fn demo_places(&self) -> Result<PlacesScan> {
+        let outline = self.outline(View::Source("demo".into())).await?;
         Ok(PlacesScan {
-            outline: Arc::new(self.outline(View::Source("demo".into())).await?),
+            pending: vec![true; outline.len()],
+            outline: Arc::new(outline),
+            located: Vec::new(),
             generation: self.generation(),
             demo: true,
         })
     }
 
+    /// Read the next photos still pending at or after outline index `start`,
+    /// up to [`SCAN_BATCH`] of them. `next` is the outline index to go on
+    /// from; the scan is done when it reaches the outline's length. Only what
+    /// was read is in `photos`: the rest is in [`PlacesScan::located`].
+    ///
     /// Cached coordinates are available even when a request to Proton fails.
-    /// A failed lookup stays pending so a retry can recover it.
+    /// A failed lookup is noted and read again once its retry time is past.
     pub async fn places_batch(&self, scan: &PlacesScan, start: usize) -> Result<PlacesBatch> {
         self.ensure_current(scan.generation)?;
         if scan.demo {
@@ -92,6 +171,7 @@ impl App {
             .collect();
             return Ok(PlacesBatch {
                 next: scan.outline.len(),
+                read: scan.outline.len().saturating_sub(start),
                 photos,
                 failed: 0,
             });
@@ -100,22 +180,39 @@ impl App {
         self.require_gallery_visibility().await?;
         let account = self.auth.account().await?;
         let start = start.min(scan.outline.len());
-        let next = (start + SCAN_BATCH).min(scan.outline.len());
-        let keys = &scan.outline.keys[start..next];
-        let visible = self.catalog.visible_location_keys(keys.to_vec()).await?;
-        let assets = self.catalog.assets_by_key(keys.to_vec()).await?;
+        let mut positions = Vec::with_capacity(SCAN_BATCH);
+        let mut next = scan.outline.len();
+        for (position, pending) in scan.pending.iter().enumerate().skip(start) {
+            if positions.len() == SCAN_BATCH {
+                next = position;
+                break;
+            }
+            if *pending {
+                positions.push(position);
+            }
+        }
         let mut batch = PlacesBatch {
             next,
+            read: positions.len(),
             ..Default::default()
         };
+        if positions.is_empty() {
+            return Ok(batch);
+        }
+        let keys: Vec<_> = positions
+            .iter()
+            .map(|&position| scan.outline.keys[position].clone())
+            .collect();
+        let visible = self.catalog.visible_location_keys(keys.clone()).await?;
+        let assets = self.catalog.assets_by_key(keys).await?;
         let mut candidates = Vec::new();
-        for (offset, asset) in assets.into_iter().enumerate() {
+        for (position, asset) in positions.into_iter().zip(assets) {
             if let Some(asset) = asset.filter(|asset| {
                 asset.kind == MediaKind::Image
                     && asset.key.account == account.id
                     && visible.contains(&asset.key)
             }) {
-                candidates.push((start + offset, asset));
+                candidates.push((position, asset));
             }
         }
         let cached = self
@@ -186,9 +283,11 @@ impl App {
             completed = stream::iter(work).buffered(4).collect::<Vec<_>>() => completed,
         };
         let mut found = Vec::new();
+        let mut failures = Vec::new();
         for (index, asset, fresh, location) in completed {
             let Ok(location) = location else {
                 batch.failed += 1;
+                failures.push((asset.key, asset.revision.as_ref().map(ToString::to_string)));
                 continue;
             };
             if fresh {
@@ -216,6 +315,9 @@ impl App {
         if !found.is_empty() {
             self.catalog.store_photo_locations(found).await?;
         }
+        self.catalog
+            .store_location_failures(failures, unix_now())
+            .await?;
         let visible = self
             .catalog
             .visible_location_keys(
@@ -231,6 +333,12 @@ impl App {
             .retain(|photo| visible.contains(&scan.outline.keys[photo.index]));
         Ok(batch)
     }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
 async fn read_embedded_location(
