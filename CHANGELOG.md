@@ -4,6 +4,25 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## Keyring calls with a deadline - 2026-12-19
+
+proton-auth-rs 0.4.0.
+
+### Changed
+
+- **A keyring call with a prompt timeout gives up as a whole.** With
+  `KeyringStore::prompt_timeout` set, every call now runs on its own thread
+  and fails with `keyring_core::Error::NoStorageAccess` once the timeout and a
+  15 s grace have passed, dropping the connection. 0.3.1 bounded only its own
+  unlock prompt: when gnome-keyring crashed and restarted while a daemon read
+  its session, that unlock failed, the call went on to the store, and the
+  store's own unlock prompt, which has no time limit, kept the daemon from
+  ever starting. A call given up leaves its thread to end whenever the
+  provider answers.
+- **Breaking:** `KeyringStore::with_entry` takes an `op` that is
+  `Send + 'static` and returns a `T: Send + 'static`, since it may run on
+  another thread.
+
 ## Bounded keyring unlock prompts - 2026-12-19
 
 proton-auth-rs 0.3.1.

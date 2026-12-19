@@ -1,4 +1,6 @@
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use keyring_core::{CredentialStore, Entry};
 use zeroize::Zeroizing;
@@ -11,6 +13,10 @@ pub type Connector = Arc<dyn Fn() -> keyring_core::Result<Arc<CredentialStore>> 
 /// Unlocks what a call for the given service and user needs, before the store
 /// is asked, within a bounded wait for the user.
 type Unlocker = Arc<dyn Fn(&str, &str) -> keyring_core::Result<()> + Send + Sync>;
+
+/// How much longer than the prompt timeout a whole call may take: connecting,
+/// opening the session, and the call itself.
+const CALL_GRACE: Duration = Duration::from_secs(15);
 
 /// The OS credential store: Secret Service on Linux and the BSDs, Credential
 /// Manager on Windows, the login Keychain on macOS.
@@ -35,11 +41,14 @@ type Unlocker = Arc<dyn Fn(&str, &str) -> keyring_core::Result<()> + Send + Sync
 pub struct KeyringStore {
     service: String,
     connect: Connector,
-    store: Mutex<Option<Arc<CredentialStore>>>,
+    store: Arc<Mutex<Option<Arc<CredentialStore>>>>,
     replace_items: fn() -> bool,
     /// Made by [`Self::new`]: the platform's store, not a connector's.
     platform: bool,
     unlock: Option<Unlocker>,
+    /// How long a whole call may take before it fails as locked
+    /// ([`Self::prompt_timeout`]).
+    deadline: Option<Duration>,
 }
 
 impl std::fmt::Debug for KeyringStore {
@@ -48,8 +57,24 @@ impl std::fmt::Debug for KeyringStore {
             .field("service", &self.service)
             .field("replace_items", &(self.replace_items)())
             .field("bounded_unlock", &self.unlock.is_some())
+            .field("deadline", &self.deadline)
             .finish_non_exhaustive()
     }
+}
+
+/// What a call on another thread needs of the store: its parts, shared.
+#[derive(Clone)]
+struct Handle {
+    service: String,
+    connect: Connector,
+    store: Arc<Mutex<Option<Arc<CredentialStore>>>>,
+    /// Only the Secret Service replaces items.
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")),
+        allow(dead_code)
+    )]
+    replace_items: fn() -> bool,
+    unlock: Option<Unlocker>,
 }
 
 impl KeyringStore {
@@ -61,7 +86,7 @@ impl KeyringStore {
         Self {
             service: service.into(),
             connect: Arc::new(connect_platform),
-            store: Mutex::new(None),
+            store: Arc::new(Mutex::new(None)),
             replace_items: || {
                 cfg!(any(
                     target_os = "linux",
@@ -71,6 +96,7 @@ impl KeyringStore {
             },
             platform: true,
             unlock: None,
+            deadline: None,
         }
     }
 
@@ -80,10 +106,11 @@ impl KeyringStore {
         Self {
             service: service.into(),
             connect,
-            store: Mutex::new(None),
+            store: Arc::new(Mutex::new(None)),
             replace_items: || false,
             platform: false,
             unlock: None,
+            deadline: None,
         }
     }
 
@@ -96,8 +123,17 @@ impl KeyringStore {
     /// reads it at start never starts. A zero `timeout` never shows the
     /// prompt. Only the Secret Service prompts; elsewhere, and for a store
     /// from [`Self::with_connector`], this changes nothing.
-    pub fn prompt_timeout(mut self, timeout: std::time::Duration) -> Self {
+    ///
+    /// The locked keyring is unlocked first with that bounded prompt. The
+    /// call itself also runs on its own thread and is given up after
+    /// `timeout` and a grace of 15 s: a provider that restarts while it is
+    /// asked can come back locked between the unlock and the call, and the
+    /// store's own prompt, or a session bus that never answers, would wait
+    /// without limit. A call given up drops the connection; its thread ends
+    /// whenever the provider answers.
+    pub fn prompt_timeout(mut self, timeout: Duration) -> Self {
         self.unlock = platform_unlocker(timeout).filter(|_| self.platform);
+        self.deadline = self.unlock.as_ref().map(|_| timeout + CALL_GRACE);
         self
     }
 
@@ -116,14 +152,110 @@ impl KeyringStore {
     }
 
     /// Run `op` on the entry for `user`, reconnecting once if the store fails
-    /// the call.
+    /// the call, within the deadline [`Self::prompt_timeout`] sets.
     ///
     /// For callers that need more than [`SecretStore`] offers, such as raw
     /// secrets or the exact `keyring_core::Error`.
-    pub fn with_entry<T>(
+    pub fn with_entry<T: Send + 'static>(
         &self,
         user: &str,
-        op: impl Fn(&Entry) -> keyring_core::Result<T>,
+        op: impl Fn(&Entry) -> keyring_core::Result<T> + Send + 'static,
+    ) -> keyring_core::Result<T> {
+        let user = user.to_owned();
+        self.bounded(move |handle| handle.with_entry(&user, &op))
+    }
+
+    /// [`Self::prompt_timeout`] with `unlock` in place of the Secret Service,
+    /// and `deadline` for the whole call.
+    #[cfg(test)]
+    fn with_unlocker(mut self, unlock: Unlocker, deadline: Option<Duration>) -> Self {
+        self.unlock = Some(unlock);
+        self.deadline = deadline;
+        self
+    }
+
+    /// Drop the connection, so the next call connects again.
+    pub fn disconnect(&self) {
+        *slot(&self.store) = None;
+    }
+
+    fn handle(&self) -> Handle {
+        Handle {
+            service: self.service.clone(),
+            connect: Arc::clone(&self.connect),
+            store: Arc::clone(&self.store),
+            replace_items: self.replace_items,
+            unlock: self.unlock.clone(),
+        }
+    }
+
+    /// Run `call`, on its own thread and given up after the deadline if there
+    /// is one. A call given up fails as locked: the keyring did not answer, so
+    /// what it holds is out of reach, as with a prompt nobody answered.
+    fn bounded<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&Handle) -> keyring_core::Result<T> + Send + 'static,
+    ) -> keyring_core::Result<T> {
+        let handle = self.handle();
+        let Some(limit) = self.deadline else {
+            return call(&handle);
+        };
+        let (tx, rx) = sync_channel(1);
+        std::thread::Builder::new()
+            .name("keyring-call".into())
+            .spawn(move || {
+                let _ = tx.send(call(&handle));
+            })
+            .map_err(|e| keyring_core::Error::PlatformFailure(e.into()))?;
+        match rx.recv_timeout(limit) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => {
+                tracing::warn!(
+                    service = %self.service,
+                    ?limit,
+                    "the keyring did not answer in time; giving up on the call"
+                );
+                self.disconnect();
+                Err(keyring_core::Error::NoStorageAccess(
+                    format!("the keyring did not answer within {limit:?}").into(),
+                ))
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(keyring_core::Error::PlatformFailure(
+                "the keyring call ended without an answer".into(),
+            )),
+        }
+    }
+
+    /// Save raw bytes under `key`, for a secret that is not text.
+    ///
+    /// Bytes and text are stored differently on Windows (text as UTF-16), so
+    /// read a value back the way it was written: [`Self::get_bytes`] here,
+    /// [`SecretStore::get`] for [`SecretStore::set`].
+    pub fn set_bytes(&self, key: &str, value: &[u8]) -> Result<()> {
+        let (key, value) = (key.to_owned(), Zeroizing::new(value.to_vec()));
+        Ok(self.bounded(move |handle| {
+            if handle.replace(&key, &value) {
+                return Ok(());
+            }
+            handle.with_entry(&key, &|entry: &Entry| entry.set_secret(&value))
+        })?)
+    }
+
+    /// The raw bytes saved under `key` by [`Self::set_bytes`], if any.
+    pub fn get_bytes(&self, key: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        match self.with_entry(key, |entry| entry.get_secret()) {
+            Ok(value) => Ok(Some(Zeroizing::new(value))),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+impl Handle {
+    fn with_entry<T>(
+        &self,
+        user: &str,
+        op: &impl Fn(&Entry) -> keyring_core::Result<T>,
     ) -> keyring_core::Result<T> {
         self.unlock_for(user)?;
         let store = self.store()?;
@@ -144,16 +276,9 @@ impl KeyringStore {
         }
     }
 
-    /// [`Self::prompt_timeout`] with `unlock` in place of the Secret Service.
-    #[cfg(test)]
-    fn with_unlocker(mut self, unlock: Unlocker) -> Self {
-        self.unlock = Some(unlock);
-        self
-    }
-
-    /// Unlock what a call for `user` needs, if [`Self::prompt_timeout`] was
-    /// set. Only a prompt that was not answered fails the call: anything else
-    /// is the store's to find and report.
+    /// Unlock what a call for `user` needs, if [`KeyringStore::prompt_timeout`]
+    /// was set. Only a prompt that was not answered fails the call: anything
+    /// else is the store's to find and report, within the call's deadline.
     fn unlock_for(&self, user: &str) -> keyring_core::Result<()> {
         let Some(unlock) = &self.unlock else {
             return Ok(());
@@ -175,17 +300,12 @@ impl KeyringStore {
         }
     }
 
-    /// Drop the connection, so the next call connects again.
-    pub fn disconnect(&self) {
-        *self.slot() = None;
-    }
-
     /// The connected store, connecting now if there is none.
     ///
     /// Threads failing at the same time drop the broken store once and share
     /// its replacement.
     fn store(&self) -> keyring_core::Result<Arc<CredentialStore>> {
-        let mut slot = self.slot();
+        let mut slot = slot(&self.store);
         if let Some(store) = slot.as_ref() {
             return Ok(Arc::clone(store));
         }
@@ -196,19 +316,13 @@ impl KeyringStore {
 
     /// Forget `failed`, unless another thread has already replaced it.
     fn drop_store(&self, failed: &Arc<CredentialStore>) {
-        let mut slot = self.slot();
+        let mut slot = slot(&self.store);
         if slot
             .as_ref()
             .is_some_and(|store| Arc::ptr_eq(store, failed))
         {
             *slot = None;
         }
-    }
-
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Arc<CredentialStore>>> {
-        self.store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
@@ -229,35 +343,25 @@ impl KeyringStore {
     fn replace(&self, _key: &str, _value: &[u8]) -> bool {
         false
     }
+}
 
-    /// Save raw bytes under `key`, for a secret that is not text.
-    ///
-    /// Bytes and text are stored differently on Windows (text as UTF-16), so
-    /// read a value back the way it was written: [`Self::get_bytes`] here,
-    /// [`SecretStore::get`] for [`SecretStore::set`].
-    pub fn set_bytes(&self, key: &str, value: &[u8]) -> Result<()> {
-        if self.replace(key, value) {
-            return Ok(());
-        }
-        Ok(self.with_entry(key, |entry| entry.set_secret(value))?)
-    }
-
-    /// The raw bytes saved under `key` by [`Self::set_bytes`], if any.
-    pub fn get_bytes(&self, key: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        match self.with_entry(key, |entry| entry.get_secret()) {
-            Ok(value) => Ok(Some(Zeroizing::new(value))),
-            Err(keyring_core::Error::NoEntry) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
+fn slot(
+    store: &Mutex<Option<Arc<CredentialStore>>>,
+) -> std::sync::MutexGuard<'_, Option<Arc<CredentialStore>>> {
+    store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl SecretStore for KeyringStore {
     fn set(&self, key: &str, value: &str) -> Result<()> {
-        if self.replace(key, value.as_bytes()) {
-            return Ok(());
-        }
-        Ok(self.with_entry(key, |entry| entry.set_password(value))?)
+        let (key, value) = (key.to_owned(), Zeroizing::new(value.to_owned()));
+        Ok(self.bounded(move |handle| {
+            if handle.replace(&key, value.as_bytes()) {
+                return Ok(());
+            }
+            handle.with_entry(&key, &|entry: &Entry| entry.set_password(&value))
+        })?)
     }
 
     fn get(&self, key: &str) -> Result<Option<String>> {
@@ -450,7 +554,7 @@ mod tests {
         let (unlock, calls) =
             unlocker(|| Err(keyring_core::Error::NoStorageAccess("not answered".into())));
         let f = fixture();
-        let keyring = f.keyring.with_unlocker(unlock);
+        let keyring = f.keyring.with_unlocker(unlock, None);
         assert!(matches!(
             keyring.get("session"),
             Err(crate::Error::Keyring(keyring_core::Error::NoStorageAccess(
@@ -465,7 +569,7 @@ mod tests {
     fn an_unlock_that_fails_otherwise_leaves_the_call_to_the_store() {
         let (unlock, _) = unlocker(|| Err(platform_failure()));
         let f = fixture();
-        let keyring = f.keyring.with_unlocker(unlock);
+        let keyring = f.keyring.with_unlocker(unlock, None);
         keyring.set("session", "tokens").unwrap();
         assert_eq!(keyring.get("session").unwrap().as_deref(), Some("tokens"));
     }
@@ -477,7 +581,7 @@ mod tests {
         f.keyring.set("session", "tokens").unwrap();
         fail_next(&f, "session", platform_failure());
         let connects = Arc::clone(&f.connects);
-        let keyring = f.keyring.with_unlocker(unlock);
+        let keyring = f.keyring.with_unlocker(unlock, None);
         assert_eq!(keyring.get("session").unwrap().as_deref(), Some("tokens"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(connects.load(Ordering::SeqCst), 2);
@@ -488,7 +592,55 @@ mod tests {
         let f = fixture();
         let keyring = f.keyring.prompt_timeout(std::time::Duration::ZERO);
         assert!(keyring.unlock.is_none());
+        assert!(keyring.deadline.is_none());
         keyring.set("session", "tokens").unwrap();
+    }
+
+    /// A provider that restarts while it is asked can leave a call waiting on
+    /// a prompt or a bus that never answers. The call fails as locked once the
+    /// deadline passes, and drops the connection.
+    #[test]
+    fn a_call_the_keyring_does_not_answer_in_time_fails_as_locked() {
+        let unlock: Unlocker = Arc::new(|_: &str, _: &str| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            Ok(())
+        });
+        let f = fixture();
+        f.keyring.set("session", "tokens").unwrap();
+        let keyring = f
+            .keyring
+            .with_unlocker(unlock, Some(std::time::Duration::from_millis(200)));
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            keyring.get("session"),
+            Err(crate::Error::Keyring(keyring_core::Error::NoStorageAccess(
+                _
+            )))
+        ));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(slot(&keyring.store).is_none(), "the connection is dropped");
+    }
+
+    #[test]
+    fn a_call_answered_in_time_goes_through() {
+        let (unlock, calls) = unlocker(|| Ok(()));
+        let f = fixture();
+        let keyring = f
+            .keyring
+            .with_unlocker(unlock, Some(std::time::Duration::from_secs(10)));
+        keyring.set("session", "tokens").unwrap();
+        keyring.set_bytes("vault", &[1, 2, 3]).unwrap();
+        assert_eq!(keyring.get("session").unwrap().as_deref(), Some("tokens"));
+        assert_eq!(
+            keyring
+                .get_bytes("vault")
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(&[1u8, 2, 3][..])
+        );
+        keyring.delete("session").unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
     }
 
     #[test]
