@@ -68,6 +68,11 @@ struct Handle {
     service: String,
     connect: Connector,
     store: Arc<Mutex<Option<Arc<CredentialStore>>>>,
+    /// Only the Secret Service replaces items.
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")),
+        allow(dead_code)
+    )]
     replace_items: fn() -> bool,
     unlock: Option<Unlocker>,
 }
