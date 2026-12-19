@@ -4,6 +4,21 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## Bounded keyring unlock prompts - 2026-12-19
+
+proton-auth-rs 0.3.1.
+
+### Added
+
+- **`KeyringStore::prompt_timeout`.** A call that finds the Secret Service
+  keyring locked used to show the unlock prompt and wait for an answer for
+  as long as the process ran: a daemon saving its session on the way out
+  never exited. With a timeout set, the locked item or default collection is
+  unlocked first with a prompt that gives up after that time, and the call
+  fails with `keyring_core::Error::NoStorageAccess` if it is still locked. A
+  zero timeout never shows the prompt. Opt-in; a store from `with_connector`,
+  and the Windows and macOS stores, are unchanged.
+
 ## Faster Places and folder walks - 2026-12-14
 
 proton-drive-tree-rs 0.3.1, proton-gallery-rs 0.2.4 and
