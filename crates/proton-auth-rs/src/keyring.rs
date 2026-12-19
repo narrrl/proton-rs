@@ -8,6 +8,10 @@ use crate::{Result, SecretStore};
 /// Opens a connection to a credential store.
 pub type Connector = Arc<dyn Fn() -> keyring_core::Result<Arc<CredentialStore>> + Send + Sync>;
 
+/// Unlocks what a call for the given service and user needs, before the store
+/// is asked, within a bounded wait for the user.
+type Unlocker = Arc<dyn Fn(&str, &str) -> keyring_core::Result<()> + Send + Sync>;
+
 /// The OS credential store: Secret Service on Linux and the BSDs, Credential
 /// Manager on Windows, the login Keychain on macOS.
 ///
@@ -33,6 +37,9 @@ pub struct KeyringStore {
     connect: Connector,
     store: Mutex<Option<Arc<CredentialStore>>>,
     replace_items: fn() -> bool,
+    /// Made by [`Self::new`]: the platform's store, not a connector's.
+    platform: bool,
+    unlock: Option<Unlocker>,
 }
 
 impl std::fmt::Debug for KeyringStore {
@@ -40,6 +47,7 @@ impl std::fmt::Debug for KeyringStore {
         f.debug_struct("KeyringStore")
             .field("service", &self.service)
             .field("replace_items", &(self.replace_items)())
+            .field("bounded_unlock", &self.unlock.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -61,6 +69,8 @@ impl KeyringStore {
                     target_os = "openbsd"
                 ))
             },
+            platform: true,
+            unlock: None,
         }
     }
 
@@ -72,7 +82,23 @@ impl KeyringStore {
             connect,
             store: Mutex::new(None),
             replace_items: || false,
+            platform: false,
+            unlock: None,
         }
+    }
+
+    /// Wait at most `timeout` for the user to unlock a locked keyring, then
+    /// fail the call with [`keyring_core::Error::NoStorageAccess`].
+    ///
+    /// Without it, a call that finds the keyring locked shows the unlock
+    /// prompt and waits for an answer for as long as the process runs: a
+    /// daemon that saves its session on the way out never exits, and one that
+    /// reads it at start never starts. A zero `timeout` never shows the
+    /// prompt. Only the Secret Service prompts; elsewhere, and for a store
+    /// from [`Self::with_connector`], this changes nothing.
+    pub fn prompt_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.unlock = platform_unlocker(timeout).filter(|_| self.platform);
+        self
     }
 
     /// Decide per write whether a changed secret replaces the Secret Service
@@ -99,6 +125,7 @@ impl KeyringStore {
         user: &str,
         op: impl Fn(&Entry) -> keyring_core::Result<T>,
     ) -> keyring_core::Result<T> {
+        self.unlock_for(user)?;
         let store = self.store()?;
         match op(&store.build(&self.service, user, None)?) {
             Err(keyring_core::Error::PlatformFailure(e)) => {
@@ -108,10 +135,43 @@ impl KeyringStore {
                     "the credential store failed this process's connection; reconnecting"
                 );
                 self.drop_store(&store);
+                // A provider that restarted comes back locked.
+                self.unlock_for(user)?;
                 let store = self.store()?;
                 op(&store.build(&self.service, user, None)?)
             }
             result => result,
+        }
+    }
+
+    /// [`Self::prompt_timeout`] with `unlock` in place of the Secret Service.
+    #[cfg(test)]
+    fn with_unlocker(mut self, unlock: Unlocker) -> Self {
+        self.unlock = Some(unlock);
+        self
+    }
+
+    /// Unlock what a call for `user` needs, if [`Self::prompt_timeout`] was
+    /// set. Only a prompt that was not answered fails the call: anything else
+    /// is the store's to find and report.
+    fn unlock_for(&self, user: &str) -> keyring_core::Result<()> {
+        let Some(unlock) = &self.unlock else {
+            return Ok(());
+        };
+        match unlock(&self.service, user) {
+            Err(keyring_core::Error::NoStorageAccess(e)) => {
+                tracing::warn!(
+                    error = %e,
+                    service = %self.service,
+                    "the keyring is locked and was not unlocked in time"
+                );
+                Err(keyring_core::Error::NoStorageAccess(e))
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, service = %self.service, "unlocking the keyring first failed");
+                Ok(())
+            }
+            Ok(()) => Ok(()),
         }
     }
 
@@ -214,6 +274,24 @@ impl SecretStore for KeyringStore {
             Err(error) => Err(error.into()),
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+fn platform_unlocker(timeout: std::time::Duration) -> Option<Unlocker> {
+    Some(Arc::new(move |service: &str, user: &str| {
+        crate::secret_service::unlock_within(service, user, timeout).map_err(|e| match e {
+            dbus_secret_service::Error::Prompt => keyring_core::Error::NoStorageAccess(
+                format!("the unlock prompt was dismissed or not answered within {timeout:?}")
+                    .into(),
+            ),
+            e => keyring_core::Error::PlatformFailure(e.into()),
+        })
+    }))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))]
+fn platform_unlocker(_timeout: std::time::Duration) -> Option<Unlocker> {
+    None
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
@@ -354,6 +432,63 @@ mod tests {
             )))
         ));
         assert_eq!(f.connects.load(Ordering::SeqCst), 1);
+    }
+
+    /// An unlocker that answers with `answer` and counts its calls.
+    fn unlocker(answer: fn() -> keyring_core::Result<()>) -> (Unlocker, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let unlock: Unlocker = Arc::new(move |_: &str, _: &str| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            answer()
+        });
+        (unlock, calls)
+    }
+
+    #[test]
+    fn a_keyring_not_unlocked_in_time_fails_the_call_without_asking_the_store() {
+        let (unlock, calls) =
+            unlocker(|| Err(keyring_core::Error::NoStorageAccess("not answered".into())));
+        let f = fixture();
+        let keyring = f.keyring.with_unlocker(unlock);
+        assert!(matches!(
+            keyring.get("session"),
+            Err(crate::Error::Keyring(keyring_core::Error::NoStorageAccess(
+                _
+            )))
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(f.connects.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_unlock_that_fails_otherwise_leaves_the_call_to_the_store() {
+        let (unlock, _) = unlocker(|| Err(platform_failure()));
+        let f = fixture();
+        let keyring = f.keyring.with_unlocker(unlock);
+        keyring.set("session", "tokens").unwrap();
+        assert_eq!(keyring.get("session").unwrap().as_deref(), Some("tokens"));
+    }
+
+    #[test]
+    fn a_reconnect_unlocks_again_before_the_call_is_made_once_more() {
+        let (unlock, calls) = unlocker(|| Ok(()));
+        let f = fixture();
+        f.keyring.set("session", "tokens").unwrap();
+        fail_next(&f, "session", platform_failure());
+        let connects = Arc::clone(&f.connects);
+        let keyring = f.keyring.with_unlocker(unlock);
+        assert_eq!(keyring.get("session").unwrap().as_deref(), Some("tokens"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(connects.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_prompt_timeout_leaves_a_connector_store_alone() {
+        let f = fixture();
+        let keyring = f.keyring.prompt_timeout(std::time::Duration::ZERO);
+        assert!(keyring.unlock.is_none());
+        keyring.set("session", "tokens").unwrap();
     }
 
     #[test]

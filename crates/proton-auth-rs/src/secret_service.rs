@@ -98,6 +98,42 @@ fn try_replace(
     Ok(Replaced::Saved)
 }
 
+/// Unlock what a store call for `service`/`user` needs, waiting at most
+/// `timeout` for the user to answer the unlock prompt.
+///
+/// The store unlocks a locked item or collection itself, but its prompt waits
+/// for an answer for as long as the process runs. A daemon that reads or saves
+/// its session while the keyring is locked then hangs, at start or on its way
+/// out. Unlocked here first, on a connection whose
+/// prompt gives up, the store finds nothing left to prompt for.
+///
+/// Unlocks the matching items, or, when there are none yet, the default
+/// collection the store would create one in. `Err(Error::Prompt)` means the
+/// prompt was dismissed or not answered in time, and the keyring is still
+/// locked.
+pub(crate) fn unlock_within(
+    service: &str,
+    user: &str,
+    timeout: std::time::Duration,
+) -> Result<(), dbus_secret_service::Error> {
+    // Nothing secret goes over this connection, so it needs no encryption.
+    let seconds = timeout.as_secs().max(u64::from(!timeout.is_zero()));
+    let ss = SecretService::connect_with_max_prompt_timeout(EncryptionType::Plain, seconds)?;
+    let lookup = HashMap::from([("service", service), ("username", user)]);
+    let found = ss.search_items(lookup)?;
+    if !found.locked.is_empty() {
+        let locked: Vec<_> = found.locked.iter().collect();
+        return ss.unlock_all(&locked);
+    }
+    if found.unlocked.is_empty() {
+        // No default collection is the store's to report, not ours.
+        if let Ok(collection) = ss.get_default_collection() {
+            return collection.ensure_unlocked();
+        }
+    }
+    Ok(())
+}
+
 /// The collection an item path belongs to: the path without its last part,
 /// as long as it is a Secret Service object path.
 fn collection_of(item: &Path<'_>) -> Option<Path<'static>> {
