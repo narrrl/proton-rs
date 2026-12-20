@@ -4,6 +4,20 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## proton-sdk 0.16 - 2026-12-20
+
+proton-auth-rs 0.5.0, proton-media-rs 0.5.0, proton-drive-tree-rs 0.4.0,
+proton-gallery-drive-rs 0.4.0, proton-gallery-app-rs 0.4.0 and proton-rs
+0.3.0.
+
+### Changed
+
+- **Built on proton-sdk and proton-drive-rs 0.16.** Their types are part of
+  these crates' APIs, so each takes a new minor version. 0.16 fetches batch
+  thumbnails in two requests per 150 files, keeps a slow block upload going
+  at lower parallelism instead of failing it, and reads back a node as it is
+  right after this client renames, moves or trashes it. No code here changed.
+
 ## Keyring calls with a deadline - 2026-12-19
 
 proton-auth-rs 0.4.0.
