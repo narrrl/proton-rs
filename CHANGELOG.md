@@ -4,6 +4,20 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## proton-auth-rs 0.6.1 - 2026-12-20
+
+### Fixed
+
+- **The keyring no longer opens a Secret Service session just to unlock.**
+  Every keyring call first unlocked what it needs, on a new connection that
+  opened a session. Searching and unlocking need no session. gnome-keyring
+  aborts when a client leaves before its `OpenSession` is answered, and it
+  restarts with every keyring locked, so the user sees the unlock prompt
+  again. Many short-lived processes made that crash likely under load
+  (proton-drive-linux B348). The unlock now uses only `SearchItems`,
+  `ReadAlias`, `Unlock` and the prompt, and allows 25 s per call instead of
+  2 s, so a busy keyring is not given up on mid-call.
+
 ## proton-sdk 0.17 - 2026-12-20
 
 proton-auth-rs 0.6.0, proton-media-rs 0.6.0, proton-drive-tree-rs 0.5.0,

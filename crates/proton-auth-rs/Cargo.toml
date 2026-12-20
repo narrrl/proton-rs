@@ -1,7 +1,7 @@
 [package]
 name = "proton-auth-rs"
 description = "Credential storage for Proton apps: one secret-store trait, chunking for small OS stores, and a keyring backend that survives Secret Service restarts"
-version = "0.6.0"
+version = "0.6.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -21,6 +21,7 @@ keyring = [
     "dep:keyring-core",
     "dep:dbus-secret-service-keyring-store",
     "dep:dbus-secret-service",
+    "dep:dbus",
     "dep:windows-native-keyring-store",
     "dep:apple-native-keyring-store",
 ]
@@ -44,6 +45,9 @@ dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"],
 # The client the store wraps, used directly to replace an item instead of
 # editing its secret, which oo7 before 0.7.0 kept only in memory.
 dbus-secret-service = { version = "4.1", features = ["crypto-rust"], optional = true }
+# The bus the client runs on, used directly to unlock without opening a
+# Secret Service session.
+dbus = { version = "0.9", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = { version = "1", optional = true }
