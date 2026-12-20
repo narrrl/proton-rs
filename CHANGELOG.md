@@ -4,6 +4,19 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## proton-sdk 0.17 - 2026-12-20
+
+proton-auth-rs 0.6.0, proton-media-rs 0.6.0, proton-drive-tree-rs 0.5.0,
+proton-gallery-drive-rs 0.5.0, proton-gallery-app-rs 0.5.0 and proton-rs
+0.4.0.
+
+### Security
+
+- **Built on proton-sdk and proton-drive-rs 0.17.** 0.17 moves to rPGP 0.23,
+  whose ml-dsa 0.1 fixes GHSA-hcp2-x6j4-29j7, GHSA-5x2r-hc65-25f9 and
+  GHSA-h37v-hp6w-2pp8. The SDK's types are part of these crates' APIs, so
+  each takes a new minor version. No code here changed.
+
 ## proton-sdk 0.16 - 2026-12-20
 
 proton-auth-rs 0.5.0, proton-media-rs 0.5.0, proton-drive-tree-rs 0.4.0,
