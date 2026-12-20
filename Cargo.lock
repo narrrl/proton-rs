@@ -2503,9 +2503,10 @@ dependencies = [
 
 [[package]]
 name = "proton-auth-rs"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "apple-native-keyring-store",
+ "dbus",
  "dbus-secret-service",
  "dbus-secret-service-keyring-store",
  "keyring-core",
