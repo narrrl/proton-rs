@@ -6,7 +6,7 @@ follow semantic versioning.
 
 ## Unreleased
 
-proton-auth-rs 0.7.1 and proton-gallery-app-rs 0.6.1.
+proton-auth-rs 0.7.1.
 
 ### Added
 
@@ -16,13 +16,9 @@ proton-auth-rs 0.7.1 and proton-gallery-app-rs 0.6.1.
 - **Asking for the user's password or Windows Hello** (proton-auth-rs, feature
   `device-auth`). `device_auth` holds the polkit check of
   proton-gallery-app-rs and the Windows Hello prompt of Proton Gallery.
+  proton-gallery-app-rs keeps its own check until its next breaking version.
 - **Proton's CAPTCHA in the browser** (proton-auth-rs, feature
   `browser-captcha`), from Proton Gallery, for any app name.
-
-### Changed
-
-- `proton_gallery_app_rs::desktop_auth` re-exports
-  `proton_auth_rs::device_auth`. Its names stay.
 
 ## proton-sdk 0.18 - 2026-12-23
 

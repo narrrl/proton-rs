@@ -2577,12 +2577,11 @@ dependencies = [
 
 [[package]]
 name = "proton-gallery-app-rs"
-version = "0.6.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "futures-util",
  "hex",
- "proton-auth-rs",
  "proton-drive-rs",
  "proton-drive-tree-rs",
  "proton-gallery-drive-rs",
