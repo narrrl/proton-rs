@@ -22,6 +22,14 @@ Proton Gallery, Proton Stream).
   sign-ins and refused passwords come back as their own errors. Each app keeps
   its own stored format; `SessionTokens` is the common part, with the resume
   conversion.
+- `StoredSession` and `StoredPassphrases` (feature `session`): the layout the
+  apps save a session in, with the conversions from and to proton-sdk. An app
+  that saves more embeds them with `#[serde(flatten)]`.
+- `device_auth` (feature `device-auth`): asks for the user's password through
+  polkit on Linux, or for Windows Hello. On Linux the app installs a polkit
+  policy with its action.
+- `browser_captcha` (feature `browser-captcha`): Proton's CAPTCHA in the user's
+  browser, for desktop apps without a web view.
 - `Chunked`: splits a value too long for one entry (Windows caps an entry at
   1280 UTF-16 units) across several.
 - `MemoryStore`: secrets for this process only.

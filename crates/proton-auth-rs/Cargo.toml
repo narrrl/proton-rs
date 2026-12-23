@@ -1,7 +1,7 @@
 [package]
 name = "proton-auth-rs"
 description = "Credential storage for Proton apps: one secret-store trait, chunking for small OS stores, and a keyring backend that survives Secret Service restarts"
-version = "0.7.0"
+version = "0.7.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -26,12 +26,19 @@ keyring = [
     "dep:apple-native-keyring-store",
 ]
 
-# The sign-in sequence over proton-sdk (`session`).
-session = ["dep:proton-sdk", "dep:serde_json"]
+# How a signed-in session is stored: `StoredSession` and `StoredPassphrases`.
+# Also the deprecated `session` module.
+session = ["dep:proton-sdk", "dep:serde", "dep:serde_json"]
+# Ask for the user's password or Windows Hello (`device_auth`).
+device-auth = ["dep:tokio", "dep:tracing", "dep:windows", "dep:windows-future"]
+# Proton's CAPTCHA in the user's browser (`browser_captcha`).
+browser-captcha = ["dep:serde_json", "dep:tempfile"]
 
 [dependencies]
 proton-sdk = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing = { workspace = true, optional = true }
 zeroize.workspace = true
@@ -49,7 +56,12 @@ dbus-secret-service = { version = "4.1", features = ["crypto-rust"], optional = 
 # Secret Service session.
 dbus = { version = "0.9", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio = { workspace = true, features = ["process"], optional = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT"], optional = true }
+windows-future = { version = "0.3", optional = true }
 windows-native-keyring-store = { version = "1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -58,5 +70,7 @@ apple-native-keyring-store = { version = "1", features = ["keychain"], optional 
 [package.metadata.docs.rs]
 all-features = true
 
-[lints]
-workspace = true
+# The workspace forbids unsafe code. Windows Hello has no safe way to name the
+# window its prompt belongs to, so here it is denied, with that one exception.
+[lints.rust]
+unsafe_code = "deny"
