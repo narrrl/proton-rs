@@ -49,5 +49,5 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p proton-auth-rs -p proton-base-rs -p proton-media-rs --all-targets --features proton-auth-rs/keyring,proton-auth-rs/session,proton-base-rs/json,proton-media-rs/image --locked -- -D warnings
-      - run: cargo test -p proton-auth-rs -p proton-base-rs -p proton-media-rs --features proton-auth-rs/keyring,proton-auth-rs/session,proton-base-rs/json,proton-media-rs/image --locked
+      - run: cargo clippy -p proton-auth-rs -p proton-base-rs -p proton-media-rs --all-targets --features proton-auth-rs/keyring,proton-auth-rs/session,proton-auth-rs/device-auth,proton-auth-rs/browser-captcha,proton-base-rs/json,proton-media-rs/image --locked -- -D warnings
+      - run: cargo test -p proton-auth-rs -p proton-base-rs -p proton-media-rs --features proton-auth-rs/keyring,proton-auth-rs/session,proton-auth-rs/device-auth,proton-auth-rs/browser-captcha,proton-base-rs/json,proton-media-rs/image --locked

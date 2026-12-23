@@ -9,11 +9,24 @@
 //!   (Windows Credential Manager) across several entries.
 //! - [`MemoryStore`] keeps secrets for this process only: for tests, and for a
 //!   session the user chose not to remember.
+//! - `StoredSession` and `StoredPassphrases` (feature `session`) are the one
+//!   layout the apps save a session in.
+//! - `device_auth` (feature `device-auth`) asks for the user's password or
+//!   Windows Hello, on Linux and Windows.
+//! - `browser_captcha` (feature `browser-captcha`) shows Proton's CAPTCHA in
+//!   the user's browser.
 //!
 //! [`KeyringStore`] reads entries written by `keyring` 3 on every platform,
 //! so moving an app from `keyring` 3 to this crate keeps its users signed in.
 
+#[cfg(feature = "browser-captcha")]
+pub mod browser_captcha;
 mod chunked;
+#[cfg(all(
+    feature = "device-auth",
+    any(target_os = "linux", target_os = "windows")
+))]
+pub mod device_auth;
 #[cfg(all(
     feature = "keyring",
     not(any(target_os = "android", target_os = "ios"))
@@ -27,6 +40,8 @@ mod memory;
 mod secret_service;
 #[cfg(feature = "session")]
 pub mod session;
+#[cfg(feature = "session")]
+mod stored;
 
 pub use chunked::{CHUNK_HEADER, Chunked, ENTRY_UNITS};
 #[cfg(all(
@@ -37,6 +52,8 @@ pub use keyring::{Connector, KeyringStore};
 #[cfg(feature = "keyring")]
 pub use keyring_core;
 pub use memory::MemoryStore;
+#[cfg(feature = "session")]
+pub use stored::{StoredPassphrases, StoredSession};
 
 /// Why a secret could not be read, written or deleted.
 #[derive(Debug, thiserror::Error)]
