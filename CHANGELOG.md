@@ -4,6 +4,60 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## [Unreleased]
+
+proton-gallery-app-rs 0.6.0, proton-gallery-drive-rs 0.6.0, proton-gallery-rs
+0.3.0, proton-auth-rs 0.7.0, proton-media-rs 0.7.0, proton-drive-tree-rs 0.6.0,
+proton-map-rs 0.1.1 and proton-rs 0.5.0, on proton-sdk and proton-drive-rs 0.18.
+
+### Fixed
+
+- **An ended session is reported as one everywhere** (proton-gallery-app-rs).
+  Only the Photos sync recognised a revoked session or a disabled account.
+  Albums, sharing, favorites, thumbnails, Drive galleries and the settings sync
+  told the user to check their connection. All of them now fail with
+  `Error::SessionExpired`.
+- **A dropped connection during a tree walk is retried**
+  (proton-drive-tree-rs, through proton-drive-rs 0.18). An error shared between
+  concurrent loads lost its kind, so the walk took it for a permanent one.
+- **One panic no longer disables sign-in until restart**
+  (proton-gallery-drive-rs). A lock held during a panic made every later
+  account call panic too.
+- **A fresh dependency resolution builds again** (proton-map-rs).
+  owned_ttf_parser 0.25.3 does not compile with ab_glyph 0.2.32, so ab_glyph
+  0.2.33 is now the minimum.
+- **Proton sees the version of the app, not of this library**
+  (proton-gallery-drive-rs).
+
+### Changed
+
+- **Breaking, proton-gallery-app-rs:** `Error` tells failures apart.
+  `Remote` and `Local` carry their cause as `source()`, `Timeout` is a call
+  that took too long, and `Message` is left for requests that can't be carried
+  out. `Error` is no longer `PartialEq`. The sentences shown to users are the
+  same.
+- **Breaking, proton-gallery-rs:** `Error::Remote` has the fields `action` and
+  `source`; build it with `Error::remote`.
+- **Breaking, proton-gallery-app-rs and proton-gallery-drive-rs:** `App::open`,
+  `App::open_with_connector` and `AuthService::new` take the app's SDK
+  configuration, and `client_configuration` takes the app's version.
+- **Breaking, proton-gallery-app-rs:** the locks and counters of `App` are
+  private. `photos_indexed` and `drive_indexed` read progress; `index_photos`,
+  `index_drive` and `check_backup` take the place of locking a field.
+- **Breaking:** proton-auth-rs, proton-media-rs and proton-drive-tree-rs have
+  proton-sdk types in their APIs and move to 0.18 with it.
+
+### Deprecated
+
+- **The umbrella crate `proton-rs`.** 0.5.0 is its last version. Depend on the
+  crates it re-exports.
+
+### Removed
+
+- `App::open_hosted` and `AuthService::hosted`, deprecated since they were
+  renamed to `open_embedded` and `embedded`; and
+  `proton_gallery_drive_rs::APP_VERSION`.
+
 ## proton-auth-rs 0.6.1 - 2026-12-20
 
 ### Fixed
