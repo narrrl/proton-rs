@@ -137,27 +137,21 @@ impl App {
         let account = self
             .cleanup
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
             .unwrap_or_else(|| self.auth.account_id());
-        *self.cleanup.write().unwrap() = Some(account.clone());
+        *self.cleanup.write().unwrap_or_else(|e| e.into_inner()) = Some(account.clone());
         self.advance();
         // Persist intent before deleting credentials; a restart must not restore a
         // credential that the platform vault refused to remove.
         let marker = self.root.join("signout-pending.json");
         let record = (|| -> Result<()> {
             use std::io::Write;
-            let mut file = tempfile::NamedTempFile::new_in(&self.root)
-                .map_err(|e| Error::message(e.to_string()))?;
-            file.write_all(
-                &serde_json::to_vec(&account).map_err(|e| Error::message(e.to_string()))?,
-            )
-            .map_err(|e| Error::message(e.to_string()))?;
-            file.as_file()
-                .sync_all()
-                .map_err(|e| Error::message(e.to_string()))?;
-            file.persist(&marker)
-                .map_err(|e| Error::message(e.to_string()))?;
+            let mut file = tempfile::NamedTempFile::new_in(&self.root).map_err(Error::local)?;
+            file.write_all(&serde_json::to_vec(&account).map_err(Error::local)?)
+                .map_err(Error::local)?;
+            file.as_file().sync_all().map_err(Error::local)?;
+            file.persist(&marker).map_err(Error::local)?;
             Ok(())
         })();
         // Always detach the in-memory account, even when the vault is locked.
@@ -185,12 +179,15 @@ impl App {
         std::fs::remove_file(marker).map_err(|_| {
             Error::message("Sign-out cleanup record couldn’t be removed. Retry cleanup.")
         })?;
-        *self.cleanup.write().unwrap() = None;
+        *self.cleanup.write().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
 
     pub fn cleanup_pending(&self) -> bool {
-        self.cleanup.read().unwrap().is_some()
+        self.cleanup
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     fn ensure_clean(&self) -> Result<()> {
@@ -261,7 +258,7 @@ mod tests {
         assert_eq!(app.account_state().stage, SignInStage::SignedOut);
         assert!(vault.saved.lock().unwrap().is_none());
         assert!(account.cancel.is_cancelled());
-        assert_eq!(app.ensure_current(during), Err(Error::Stale));
+        assert!(matches!(app.ensure_current(during), Err(Error::Stale)));
         assert!(app.auth.account().await.is_err());
     }
 
@@ -337,7 +334,9 @@ mod tests {
         vault.fail_clear.store(true, Ordering::Relaxed);
         assert!(app.sign_out().await.is_err());
         drop(app);
-        let reopened = App::open(dir.path(), vault.clone()).await.unwrap();
+        let reopened = App::open(dir.path(), vault.clone(), client_configuration("0.0.0"))
+            .await
+            .unwrap();
         assert!(reopened.cleanup_pending());
         assert!(reopened.restore_session().await.is_err());
         assert_eq!(reopened.account_state().stage, SignInStage::SignedOut);

@@ -75,13 +75,16 @@ async fn album_folders<S>(
 ) -> Result<Vec<S::Node>>
 where
     S: TreeSource,
+    S::Error: std::error::Error + Send + Sync + 'static,
 {
     let options = WalkOptions::default().with_max_folders(MAX_ALBUMS);
     tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(Error::Cancelled),
         walked = walk(source, root, &options, |_| {}) => walked.map_err(|error| match error {
-            WalkError::Source(_) => Error::Remote("could not list Proton folder children"),
+            WalkError::Source(error) => {
+                Error::remote("could not list Proton folder children", error)
+            },
             WalkError::TooManyFolders(_) => Error::Invalid(format!(
                 "gallery scan exceeds {MAX_ALBUMS} albums; select smaller roots"
             )),
@@ -156,9 +159,9 @@ mod tests {
     #[async_trait]
     impl TreeSource for Photos {
         type Node = Folder;
-        type Error = ();
+        type Error = std::io::Error;
 
-        async fn children(&self, parent: &String) -> std::result::Result<Vec<Folder>, ()> {
+        async fn children(&self, parent: &String) -> std::io::Result<Vec<Folder>> {
             if self.endless {
                 return Ok((0..10).map(|i| folder(&format!("{parent}/{i}"))).collect());
             }

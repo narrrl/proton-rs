@@ -274,7 +274,7 @@ async fn failed_scan_retains_committed_pages_and_resumes_after_reopening() {
     let failed = SyntheticSource::new(501).unwrap().fail_at(200);
     assert!(matches!(
         indexer::scan(&catalog, &failed, false, &CancellationToken::new(), |_| {}).await,
-        Err(Error::Remote(_))
+        Err(Error::Remote { .. })
     ));
     assert_eq!(catalog.stats().await.unwrap().assets, 200);
     drop(catalog);

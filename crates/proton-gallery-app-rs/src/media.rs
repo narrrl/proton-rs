@@ -71,10 +71,7 @@ impl App {
         };
         tokio::select! { biased;
             _ = account.cancel.cancelled() => return Err(Error::Cancelled),
-            result = download => result.map_err(|e| {
-                tracing::warn!("hidden original download failed: {}", proton_gallery_drive_rs::auth::cause_chain(&e));
-                Error::message("Couldn’t open the original within the memory limit.")
-            })?,
+            result = download => result.map_err(crate::remote("Couldn’t open the original within the memory limit."))?,
         }
         Ok(out.inner)
     }
@@ -126,7 +123,7 @@ impl App {
         };
         tokio::time::timeout(std::time::Duration::from_secs(12), fetch)
             .await
-            .map_err(|_| Error::message("Proton took too long to load this thumbnail."))?
+            .map_err(|_| Error::Timeout("Proton took too long to load this thumbnail."))?
     }
 
     /// Only the small rendition, for callers that can try alternatives after decoding.
@@ -178,10 +175,7 @@ impl App {
         };
         let bytes = tokio::select! { biased;
             _ = account.cancel.cancelled() => return Err(Error::Cancelled),
-            result = download => result.map_err(|e| {
-                tracing::warn!("Proton rendition failed: {}", proton_gallery_drive_rs::auth::cause_chain(&e));
-                Error::message("Couldn’t load this photo.")
-            })?,
+            result = download => result.map_err(crate::remote("Couldn’t load this photo."))?,
         };
         if in_photos && self.generation() == generation {
             self.thumbnail_absence()
@@ -286,10 +280,7 @@ impl App {
         };
         let result = tokio::select! { biased;
             _ = account.cancel.cancelled() => Err(Error::Cancelled),
-            result = download => result.map_err(|e| {
-                tracing::warn!("original download failed: {}", proton_gallery_drive_rs::auth::cause_chain(&e));
-                Error::message("Couldn’t download the original. Check your connection and try again.")
-            }),
+            result = download => result.map_err(crate::remote("Couldn’t download the original. Check your connection and try again.")),
         };
         let finished = result.and_then(|()| out.flush().map_err(|_| no_room()));
         drop(out);

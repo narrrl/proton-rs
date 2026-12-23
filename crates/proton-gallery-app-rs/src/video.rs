@@ -94,10 +94,7 @@ impl VideoStream {
                 tokio::select! { biased;
                     _ = self.cancel.cancelled() => Err(Error::Cancelled),
                     bytes = self.reader.read_at(start, length) => {
-                        let bytes = bytes.map_err(|e| {
-                            tracing::warn!("video block failed: {}", proton_gallery_drive_rs::auth::cause_chain(&e));
-                            Error::message("Couldn’t load the video. Check your connection and try again.")
-                        })?;
+                        let bytes = bytes.map_err(crate::remote("Couldn’t load the video. Check your connection and try again."))?;
                         if bytes.len() as u64 != length {
                             return Err(proton_gallery_rs::Error::RevisionMismatch.into());
                         }
@@ -199,10 +196,7 @@ impl App {
         let uid = proton_gallery_drive_rs::node_uid(key);
         let reader = tokio::select! { biased;
             _ = account.cancel.cancelled() => return Err(Error::Cancelled),
-            reader = account.drive.open_revision(&uid) => reader.map_err(|e| {
-                tracing::warn!("video open failed: {}", proton_gallery_drive_rs::auth::cause_chain(&e));
-                Error::message("Couldn’t open the video. Check your connection and try again.")
-            })?,
+            reader = account.drive.open_revision(&uid) => reader.map_err(crate::remote("Couldn’t open the video. Check your connection and try again."))?,
         };
         Ok(VideoStream::from_revision(reader, account.cancel))
     }

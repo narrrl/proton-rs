@@ -14,6 +14,7 @@ use proton_gallery_drive_rs::auth::{AuthService, CredentialVault};
 use proton_gallery_rs::catalog::Catalog;
 use proton_gallery_rs::library::SourceKind;
 use proton_gallery_rs::local::LocalLibrary;
+use proton_sdk::config::ProtonClientConfiguration;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, RwLock,
@@ -26,6 +27,7 @@ pub mod config_sync;
 #[cfg(target_os = "linux")]
 pub mod desktop_auth;
 pub mod drive_galleries;
+mod error;
 pub mod favorites;
 pub mod fixtures;
 pub mod library;
@@ -38,52 +40,39 @@ pub mod thumbnail_absence;
 pub mod video;
 
 pub use account::{AccountState, SignInStage};
+pub use error::{Error, Result, remote};
 pub use library::{KindFilter, MediaItem, Outline, OutlineFilter, StorageFilter, View};
+pub use proton_gallery_drive_rs::client_configuration;
 pub use sync::{PhotosSyncStatus, SyncProgress};
-
-/// A failure to show the user, or work that stopped on purpose.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
-    /// Something went wrong; the text is written for the user.
-    #[error("{0}")]
-    Message(String),
-    #[error("Your Proton session expired. Sign in again to sync your library.")]
-    SessionExpired,
-    /// The work was cancelled, for example by signing out.
-    #[error("cancelled")]
-    Cancelled,
-    /// The work belongs to an account that is no longer signed in.
-    #[error("the account changed")]
-    Stale,
-}
-
-impl Error {
-    pub fn message(text: impl Into<String>) -> Self {
-        Self::Message(text.into())
-    }
-}
-
-impl From<proton_gallery_rs::Error> for Error {
-    fn from(error: proton_gallery_rs::Error) -> Self {
-        match error {
-            proton_gallery_rs::Error::Cancelled => Self::Cancelled,
-            other => Self::Message(other.to_string()),
-        }
-    }
-}
-
-impl From<proton_gallery_drive_rs::auth::AuthError> for Error {
-    fn from(error: proton_gallery_drive_rs::auth::AuthError) -> Self {
-        Self::Message(error.to_string())
-    }
-}
-
-pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Which session a piece of work started under. Compare with
 /// [`App::ensure_current`] before publishing its result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Generation(u64);
+
+/// A running sync or scan, and what it has read so far. Only one of its kind
+/// runs at a time, and signing out waits for it.
+#[derive(Debug)]
+pub struct Indexing<'a> {
+    _running: tokio::sync::MutexGuard<'a, ()>,
+    indexed: &'a AtomicU64,
+}
+
+impl<'a> Indexing<'a> {
+    async fn start(running: &'a tokio::sync::Mutex<()>, indexed: &'a AtomicU64) -> Self {
+        let running = running.lock().await;
+        indexed.store(0, Ordering::Relaxed);
+        Self {
+            _running: running,
+            indexed,
+        }
+    }
+
+    /// Say how many items were read since the start.
+    pub fn report(&self, indexed: u64) {
+        self.indexed.store(indexed, Ordering::Relaxed);
+    }
+}
 
 /// The shared application state. One per data directory.
 pub struct App {
@@ -91,15 +80,15 @@ pub struct App {
     pub local: LocalLibrary,
     pub auth: AuthService,
     /// The Photos source of the signed-in account, once opened.
-    pub photos: RwLock<Option<Arc<proton_gallery_drive_rs::photos::ProtonPhotosSource>>>,
+    photos: RwLock<Option<Arc<proton_gallery_drive_rs::photos::ProtonPhotosSource>>>,
     // Photos and Drive galleries sync independently; each has its own progress.
-    pub photos_sync: tokio::sync::Mutex<()>,
-    pub indexed: AtomicU64,
-    pub drive_sync: tokio::sync::Mutex<()>,
+    photos_sync: tokio::sync::Mutex<()>,
+    photos_indexed: AtomicU64,
+    drive_sync: tokio::sync::Mutex<()>,
     configuration_sync: tokio::sync::Mutex<()>,
     configuration_poll: tokio::sync::Mutex<()>,
-    pub drive_indexed: AtomicU64,
-    pub backup_check: tokio::sync::Mutex<()>,
+    drive_indexed: AtomicU64,
+    backup_check: tokio::sync::Mutex<()>,
     /// Serializes restore, challenge continuations and account cleanup.
     transition: tokio::sync::Mutex<()>,
     /// Cleanup waits for operations to finish before forgetting catalog/files.
@@ -125,12 +114,14 @@ impl std::fmt::Debug for App {
 
 impl App {
     /// Open (or create) the catalog in `data_dir`. Saved sessions are kept in
-    /// `vault`; call [`App::restore_session`] to resume one.
+    /// `vault`; call [`App::restore_session`] to resume one. `base` says which
+    /// app this is: see [`client_configuration`].
     pub async fn open(
         data_dir: impl Into<PathBuf>,
         vault: Arc<dyn CredentialVault>,
+        base: ProtonClientConfiguration,
     ) -> Result<Self> {
-        Self::open_with_auth(data_dir.into(), AuthService::new(vault)).await
+        Self::open_with_auth(data_dir.into(), AuthService::new(vault, base)).await
     }
 
     /// [`open`](Self::open) for an app that can also sign in to servers
@@ -138,21 +129,11 @@ impl App {
     pub async fn open_with_connector(
         data_dir: impl Into<PathBuf>,
         vault: Arc<dyn CredentialVault>,
+        base: ProtonClientConfiguration,
         connector: Arc<dyn proton_gallery_drive_rs::connector::ServerConnector>,
     ) -> Result<Self> {
-        let auth = AuthService::new(vault).with_connector(connector);
+        let auth = AuthService::new(vault, base).with_connector(connector);
         Self::open_with_auth(data_dir.into(), auth).await
-    }
-
-    /// Open gallery services for an application that already owns its session.
-    #[deprecated(note = "renamed to `open_embedded`")]
-    pub async fn open_hosted(
-        data_dir: PathBuf,
-        session: proton_sdk::session::ProtonApiSession,
-        drive: proton_drive_rs::ProtonDriveClient,
-        cancel: proton_gallery_rs::CancellationToken,
-    ) -> Result<Self> {
-        Self::open_embedded(data_dir, session, drive, cancel).await
     }
 
     /// Open gallery services inside an application that already owns its
@@ -208,7 +189,7 @@ impl App {
     }
 
     async fn open_with_auth(root: PathBuf, auth: AuthService) -> Result<Self> {
-        std::fs::create_dir_all(&root).map_err(|e| Error::message(e.to_string()))?;
+        std::fs::create_dir_all(&root).map_err(Error::local)?;
         let catalog = Catalog::open(root.join("catalog.db")).await?;
         let local = LocalLibrary::open(root.join("device"), catalog.clone()).await?;
         catalog.register_source(LocalLibrary::source()?).await?;
@@ -232,7 +213,7 @@ impl App {
             auth,
             photos: RwLock::new(None),
             photos_sync: tokio::sync::Mutex::new(()),
-            indexed: AtomicU64::new(0),
+            photos_indexed: AtomicU64::new(0),
             drive_sync: tokio::sync::Mutex::new(()),
             configuration_sync: tokio::sync::Mutex::new(()),
             configuration_poll: tokio::sync::Mutex::new(()),
@@ -251,6 +232,32 @@ impl App {
     /// The directory this app's data lives in.
     pub fn data_dir(&self) -> &Path {
         &self.root
+    }
+
+    /// How many photos the running or last Photos sync has read.
+    pub fn photos_indexed(&self) -> u64 {
+        self.photos_indexed.load(Ordering::Relaxed)
+    }
+
+    /// How many files the running or last scan of a Drive gallery has read.
+    pub fn drive_indexed(&self) -> u64 {
+        self.drive_indexed.load(Ordering::Relaxed)
+    }
+
+    /// Wait for a running Photos sync, then start counting a new one.
+    pub async fn index_photos(&self) -> Indexing<'_> {
+        Indexing::start(&self.photos_sync, &self.photos_indexed).await
+    }
+
+    /// Wait for a running Drive gallery scan, then start counting a new one.
+    pub async fn index_drive(&self) -> Indexing<'_> {
+        Indexing::start(&self.drive_sync, &self.drive_indexed).await
+    }
+
+    /// Wait for a running comparison of the phone with Proton Photos. Signing
+    /// out waits while the guard is held.
+    pub async fn check_backup(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.backup_check.lock().await
     }
 
     /// The current session's generation.
@@ -323,7 +330,9 @@ pub(crate) mod testing {
 
     pub async fn app(vault: Arc<MemoryVault>) -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
-        let app = App::open(dir.path(), vault).await.unwrap();
+        let app = App::open(dir.path(), vault, client_configuration("0.0.0"))
+            .await
+            .unwrap();
         (dir, app)
     }
 }

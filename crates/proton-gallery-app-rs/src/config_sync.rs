@@ -14,16 +14,6 @@ const RECORD_FOLDER: &str = "Settings v1";
 const MARKER_NAME: &str = "format.json";
 const MARKER: &[u8] = br#"{"format":"proton-gallery-settings","version":1}"#;
 
-fn request_error(what: &'static str) -> impl Fn(proton_sdk::error::ProtonError) -> Error {
-    move |error| {
-        tracing::warn!(
-            "{what} {}",
-            proton_gallery_drive_rs::auth::cause_chain(&error)
-        );
-        Error::message(what)
-    }
-}
-
 /// A matched device root is only a candidate until its format marker is read.
 struct ConfigStore {
     drive: ProtonDriveClient,
@@ -35,7 +25,7 @@ impl ConfigStore {
         let listed = drive
             .enumerate_devices()
             .await
-            .map_err(request_error("Couldn’t find Proton Gallery settings."))?;
+            .map_err(remote("Couldn’t find Proton Gallery settings."))?;
         Ok(listed
             .into_iter()
             .filter(|device| {
@@ -51,7 +41,7 @@ impl ConfigStore {
         self.drive
             .upload_file(&self.root, name, "application/json", bytes)
             .await
-            .map_err(request_error("Couldn’t upload a Gallery settings record."))?;
+            .map_err(remote("Couldn’t upload a Gallery settings record."))?;
         Ok(())
     }
 
@@ -76,7 +66,7 @@ impl ConfigStore {
         self.drive
             .download_file_to(uid, &mut bytes)
             .await
-            .map_err(request_error("Couldn’t verify a Gallery settings record."))?;
+            .map_err(remote("Couldn’t verify a Gallery settings record."))?;
         Ok(bytes.0)
     }
 
@@ -87,12 +77,13 @@ impl ConfigStore {
         let ids = drive
             .enumerate_folder_children_node_uids(parent)
             .await
-            .map_err(request_error("Couldn’t list Gallery settings."))?;
+            .map_err(remote("Couldn’t list Gallery settings."))?;
         let mut nodes = Vec::new();
         for batch in ids.chunks(PageSize::MAX) {
-            let returned = drive.enumerate_nodes(batch).await.map_err(request_error(
-                "Couldn’t decrypt Gallery settings file names.",
-            ))?;
+            let returned = drive
+                .enumerate_nodes(batch)
+                .await
+                .map_err(remote("Couldn’t decrypt Gallery settings file names."))?;
             if returned.len() != batch.len() {
                 return Err(Error::message(
                     "Some Gallery settings files couldn’t be read.",
@@ -114,9 +105,7 @@ impl ConfigStore {
             drive
                 .create_folder_path(&device.root_folder_uid, RECORD_FOLDER)
                 .await
-                .map_err(request_error(
-                    "Couldn’t create a folder for Gallery settings.",
-                ))?
+                .map_err(remote("Couldn’t create a folder for Gallery settings."))?
         } else {
             return Err(Error::message(
                 "The Gallery settings device is still being set up.",
@@ -236,12 +225,12 @@ impl App {
                     .drive
                     .get_my_files_folder()
                     .await
-                    .map_err(request_error("Couldn’t find the Drive change feed."))?;
+                    .map_err(remote("Couldn’t find the Drive change feed."))?;
                 let mut scopes = vec![drive_root.tree_event_scope_id()];
                 if let Some(root) = photos
                     .get_photos_root()
                     .await
-                    .map_err(request_error("Couldn’t find the Photos change feed."))?
+                    .map_err(remote("Couldn’t find the Photos change feed."))?
                 {
                     scopes.push(root.tree_event_scope_id());
                 }
@@ -254,7 +243,7 @@ impl App {
                     changed |= cursor.is_none();
                     let poll = changes::poll(&account.drive, &scope, cursor.as_ref())
                         .await
-                        .map_err(request_error("Couldn’t check for Gallery updates."))?;
+                        .map_err(remote("Couldn’t check for Gallery updates."))?;
                     changed |= !poll.is_quiet();
                     next.insert(volume, poll.cursor.as_str().to_owned());
                     // A first poll only seeds the cursor: what it would have
@@ -269,7 +258,7 @@ impl App {
                 biased;
                 _ = account.cancel.cancelled() => return Err(Error::Cancelled),
                 result = tokio::time::timeout(std::time::Duration::from_secs(30), poll) =>
-                    result.map_err(|_| Error::message("Proton took too long to check for changes."))??,
+                    result.map_err(|_| Error::Timeout("Proton took too long to check for changes."))??,
             };
             (account.id, cursors, changed, polls)
         };
@@ -423,7 +412,7 @@ impl App {
                 biased;
                 _ = account.cancel.cancelled() => return Err(Error::Cancelled),
                 result = tokio::time::timeout(std::time::Duration::from_secs(120), protect) =>
-                    result.map_err(|_| Error::message("Proton took too long to verify hidden albums."))??,
+                    result.map_err(|_| Error::Timeout("Proton took too long to verify hidden albums."))??,
             }
         }
         if let Err(error) = self
@@ -513,9 +502,7 @@ impl App {
                     .drive
                     .create_device(ROOT_NAME, DeviceType::Linux)
                     .await
-                    .map_err(request_error(
-                        "Couldn’t create the Gallery settings device.",
-                    ))?;
+                    .map_err(remote("Couldn’t create the Gallery settings device."))?;
                 // Resolve the new root with its own share key before writing.
                 devices = ConfigStore::devices(&account.drive, ROOT_NAME).await?;
                 if !devices.iter().any(|listed| listed.uid == device.uid) {
@@ -555,7 +542,7 @@ impl App {
             biased;
             _ = account.cancel.cancelled() => Err(Error::Cancelled),
             result = tokio::time::timeout(std::time::Duration::from_secs(90), work) =>
-                result.map_err(|_| Error::message("Proton took too long to sync Gallery settings."))?,
+                result.map_err(|_| Error::Timeout("Proton took too long to sync Gallery settings."))?,
         }
     }
 
@@ -574,7 +561,7 @@ impl App {
         let nonce = tempfile::Builder::new()
             .prefix("probe-")
             .tempdir()
-            .map_err(|e| Error::message(e.to_string()))?;
+            .map_err(Error::local)?;
         let name = format!(
             "{ROOT_NAME} {}",
             nonce.path().file_name().unwrap().to_string_lossy()
@@ -583,9 +570,7 @@ impl App {
             .drive
             .create_device(&name, DeviceType::Linux)
             .await
-            .map_err(request_error(
-                "Couldn’t create the trial Gallery settings device.",
-            ))?;
+            .map_err(remote("Couldn’t create the trial Gallery settings device."))?;
         let result = async {
             use proton_gallery_rs::library::AlbumSettings;
             use proton_gallery_rs::model::{NodeId, SourceId, SourceSpec, VolumeId};
@@ -620,17 +605,13 @@ impl App {
                 .drive
                 .get_my_files_folder()
                 .await
-                .map_err(request_error(
-                    "Couldn’t find the trial configuration change feed.",
-                ))?
+                .map_err(remote("Couldn’t find the trial configuration change feed."))?
                 .tree_event_scope_id();
             let head = other
                 .drive
                 .enumerate_events(&scope, None)
                 .await
-                .map_err(request_error(
-                    "Couldn’t seed the trial configuration cursor.",
-                ))?
+                .map_err(remote("Couldn’t seed the trial configuration cursor."))?
                 .pop()
                 .ok_or_else(|| Error::message("No trial configuration cursor was returned."))?;
             for record in self
@@ -657,7 +638,7 @@ impl App {
                     .drive
                     .enumerate_events(&scope, Some(&cursor))
                     .await
-                    .map_err(request_error("Couldn’t read trial configuration changes."))?;
+                    .map_err(remote("Couldn’t read trial configuration changes."))?;
                 if events.iter().any(|event| {
                     matches!(event, proton_drive_rs::DriveEvent::NodeUpdated {
                     parent_node_uid: Some(parent), ..
@@ -693,9 +674,7 @@ impl App {
             .drive
             .delete_device(&device.uid)
             .await
-            .map_err(request_error(
-                "Couldn’t remove the trial Gallery settings device.",
-            ));
+            .map_err(remote("Couldn’t remove the trial Gallery settings device."));
         if let Err(error) = &cleanup {
             tracing::warn!("{error}");
         }
@@ -844,7 +823,7 @@ mod tests {
                 .drive
                 .get_node(&folder)
                 .await
-                .map_err(super::request_error("Couldn’t load the trial folder."))?
+                .map_err(crate::remote("Couldn’t load the trial folder."))?
                 .ok_or(proton_gallery_rs::Error::NotFound)?;
             let id = proton_gallery_drive_rs::folder_source_id(&account.id, &node)?;
             app.catalog

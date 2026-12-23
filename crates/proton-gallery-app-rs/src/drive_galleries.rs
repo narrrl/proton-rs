@@ -16,16 +16,6 @@ pub struct FolderListing {
     pub children: Vec<FolderChoice>,
 }
 
-fn drive_error(action: &'static str) -> impl Fn(proton_sdk::error::ProtonError) -> Error {
-    move |error| {
-        tracing::warn!(
-            "{action}: {}",
-            proton_gallery_drive_rs::auth::cause_chain(&error)
-        );
-        Error::message(action)
-    }
-}
-
 impl App {
     pub async fn hidden_drive_albums(&self) -> Result<Vec<Album>> {
         let generation = self.generation();
@@ -81,13 +71,13 @@ impl App {
                 drive
                     .get_node(&id)
                     .await
-                    .map_err(drive_error("Couldn’t open this Drive folder."))?
+                    .map_err(remote("Couldn’t open this Drive folder."))?
                     .ok_or(proton_gallery_rs::Error::NotFound)?
             } else {
                 drive
                     .get_my_files_folder()
                     .await
-                    .map_err(drive_error("Couldn’t open My files."))?
+                    .map_err(remote("Couldn’t open My files."))?
             };
             if !folder.is_folder() || folder.trashed {
                 return Err(Error::message("Choose an active Drive folder."));
@@ -96,12 +86,12 @@ impl App {
             let ids = drive
                 .enumerate_folder_children_node_uids(&folder.uid)
                 .await
-                .map_err(drive_error("Couldn’t list this Drive folder."))?;
+                .map_err(remote("Couldn’t list this Drive folder."))?;
             for batch in ids.chunks(PageSize::MAX) {
                 for node in drive
                     .enumerate_nodes(batch)
                     .await
-                    .map_err(drive_error("Couldn’t list this Drive folder."))?
+                    .map_err(remote("Couldn’t list this Drive folder."))?
                 {
                     if node.is_folder() && !node.trashed {
                         children.push(FolderChoice {
@@ -129,7 +119,7 @@ impl App {
             biased;
             _ = account.cancel.cancelled() => Err(Error::Cancelled),
             result = tokio::time::timeout(std::time::Duration::from_secs(90), work) =>
-                result.map_err(|_| Error::message("Proton took too long to respond. Try again."))?,
+                result.map_err(|_| Error::Timeout("Proton took too long to respond. Try again."))?,
         }
     }
 
@@ -141,7 +131,7 @@ impl App {
             biased;
             _ = account.cancel.cancelled() => return Err(Error::Cancelled),
             result = account.drive.get_node(&folder) => result
-                .map_err(drive_error("Couldn’t open this Drive folder."))?
+                .map_err(remote("Couldn’t open this Drive folder."))?
                 .ok_or(proton_gallery_rs::Error::NotFound)?,
         };
         Ok(proton_gallery_drive_rs::galleries::scan_gallery(

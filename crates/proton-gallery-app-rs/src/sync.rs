@@ -92,7 +92,7 @@ impl App {
         loop {
             let status = self.sync_photos_batch(false, &progress).await?;
             if !status.more {
-                return Ok(self.indexed.load(Ordering::Relaxed));
+                return Ok(self.photos_indexed());
             }
         }
     }
@@ -114,11 +114,11 @@ impl App {
             self.catalog.queue_photos_repair(source).await?;
             queued = true;
         }
-        self.indexed.store(0, Ordering::Relaxed);
+        self.photos_indexed.store(0, Ordering::Relaxed);
         let result = tokio::select! { biased;
             _ = account.cancel.cancelled() => return Err(Error::Cancelled),
             result = tokio::time::timeout(Duration::from_secs(45), self.check_photos(&account, generation, repair && !queued, progress)) =>
-                result.map_err(|_| Error::message("Proton took too long to check Photos. Your cached library is available."))?,
+                result.map_err(|_| Error::Timeout("Proton took too long to check Photos. Your cached library is available."))?,
         };
         self.ensure_current(generation)?;
         result
@@ -237,7 +237,7 @@ impl App {
                 .catalog
                 .commit_photos_metadata(source.clone(), resolutions)
                 .await?;
-            self.indexed.store(indexed, Ordering::Relaxed);
+            self.photos_indexed.store(indexed, Ordering::Relaxed);
             progress(SyncProgress { indexed });
         }
         if more {
@@ -307,7 +307,7 @@ impl App {
             };
             let uids = tokio::time::timeout(Duration::from_secs(15), listing)
                 .await
-                .map_err(|_| Error::message("Listing Photos albums timed out."))??;
+                .map_err(|_| Error::Timeout("Listing Photos albums timed out."))??;
             let albums = uids
                 .iter()
                 .map(|uid| crate::albums::album_spec(&source.account, uid, ""))
@@ -487,22 +487,10 @@ fn resolve_photo(
     )
 }
 
-pub(crate) fn photos_error(what: &'static str) -> impl Fn(proton_sdk::ProtonError) -> Error {
-    move |error| {
-        use proton_sdk::api::ResponseCode;
-        if matches!(&error, proton_sdk::ProtonError::Api(api)
-            if api.is_invalid_refresh_token() || matches!(api.code, ResponseCode::AccountDeleted | ResponseCode::AccountDisabled))
-        {
-            return Error::SessionExpired;
-        }
-        tracing::warn!(
-            "{what} failed: {}",
-            proton_gallery_drive_rs::auth::cause_chain(&error)
-        );
-        Error::message(format!(
-            "Couldn’t {what}. Your cached library is available."
-        ))
-    }
+pub(crate) fn photos_error(what: &'static str) -> impl FnOnce(proton_sdk::ProtonError) -> Error {
+    crate::remote(format!(
+        "Couldn’t {what}. Your cached library is available."
+    ))
 }
 
 #[cfg(test)]
@@ -537,7 +525,7 @@ mod tests {
             .index_source(&failing, generation, &cancel, |_| {})
             .await
             .unwrap_err();
-        assert!(matches!(error, Error::Message(_)));
+        assert!(matches!(error, Error::Local { .. }));
         let source = SyntheticSource::new(600).unwrap();
         let seen = Mutex::new(Vec::new());
         let done = app
@@ -576,7 +564,7 @@ mod tests {
             cancel.cancel();
         };
         let (result, ()) = tokio::join!(run, stop);
-        assert_eq!(result.unwrap_err(), Error::Cancelled);
+        assert!(matches!(result, Err(Error::Cancelled)));
     }
 
     #[tokio::test]
@@ -596,7 +584,7 @@ mod tests {
             app.advance();
         };
         let (result, ()) = tokio::join!(run, switch);
-        assert_eq!(result.unwrap_err(), Error::Stale);
+        assert!(matches!(result, Err(Error::Stale)));
         // Work started after the change is current again.
         assert!(
             app.index_source(&source, app.generation(), &cancel, |_| {})

@@ -33,16 +33,10 @@ pub fn album_uid(spec: &SourceSpec) -> NodeUid {
 }
 
 /// Log a failed Proton call and describe it for the user.
-pub fn album_failure(what: &'static str) -> impl Fn(proton_sdk::error::ProtonError) -> Error {
-    move |e| {
-        tracing::warn!(
-            "{what} failed: {}",
-            proton_gallery_drive_rs::auth::cause_chain(&e)
-        );
-        Error::message(format!(
-            "Couldn’t {what}. Check your connection and try again."
-        ))
-    }
+pub fn album_failure(what: &'static str) -> impl FnOnce(proton_sdk::error::ProtonError) -> Error {
+    crate::remote(format!(
+        "Couldn’t {what}. Check your connection and try again."
+    ))
 }
 
 impl App {

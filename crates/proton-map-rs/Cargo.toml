@@ -1,7 +1,7 @@
 [package]
 name = "proton-map-rs"
 description = "Offline vector basemap for Proton apps: PMTiles reader, MVT decoder and an anti-aliased raster tile renderer"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -21,7 +21,7 @@ name = "proton_map"
 writer = []
 
 [dependencies]
-ab_glyph = "0.2.32"
+ab_glyph = "0.2.33"
 flate2 = "1.1"
 thiserror.workspace = true
 tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
