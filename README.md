@@ -13,15 +13,27 @@ of git revisions of each other.
 
 | Crate | What it holds |
 |---|---|
-| `proton-rs` | Umbrella crate; re-exports the others behind features |
 | `proton-gallery-rs` | SDK-free photo library core: SQLite catalog, timeline/outline, albums, justified grid, places |
 | `proton-gallery-drive-rs` | Proton Drive adapter for the gallery core (auth, Photos volume, Drive galleries) |
-| `proton-gallery-app-rs` | Gallery application services: account, sync, media, video, albums, favorites, sharing, hosted mode |
+| `proton-gallery-app-rs` | Gallery application services: account, sync, media, video, albums, favorites, sharing, embedding in another app |
 | `proton-auth-rs` | Credential storage: one `SecretStore` trait, chunking for small OS stores, and an OS keyring backend (feature `keyring`) that reconnects after a Secret Service restart and replaces items instead of editing them |
 | `proton-base-rs` | Plumbing: versioned SQLite migrations with an application-id guard, crash-safe atomic file writes, JSON config helpers (feature `json`). Pins the suite's `rusqlite` |
 | `proton-media-rs` | Media plumbing: block range maps, single-flight fetches, a crash-safe byte-budgeted disk block cache, seekable cached byte streams |
 | `proton-drive-tree-rs` | Drive folder trees: one surface over public links and account folders, a parallel retrying cycle-safe walk, and the event feed read as "which crawled trees changed" |
 | `proton-map-rs` | Offline vector basemap: PMTiles reader, vector tile decoder, anti-aliased raster tile renderer with light and dark styles and town labels, tile cache. `tools/basemap` builds the archive from Natural Earth and GeoNames |
+
+Depend on the crates you use. The umbrella crate `proton-rs`, which re-exported
+the others behind features, is deprecated and gets no more versions.
+
+## Versions
+
+Each crate has its own version and follows semantic versioning; before 1.0 a
+new minor version can break. `proton-auth-rs` (feature `session`),
+`proton-media-rs` (feature `drive`), `proton-drive-tree-rs`,
+`proton-gallery-drive-rs` and `proton-gallery-app-rs` have proton-sdk types in
+their APIs, so a new minor version of the SDK means a new minor version of
+each. [CHANGELOG.md](CHANGELOG.md) names the crates and versions of every
+release. The minimum supported Rust version is 1.96.
 
 ## Local development across repos
 

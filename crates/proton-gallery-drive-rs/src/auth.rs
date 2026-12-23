@@ -4,6 +4,7 @@ use proton_drive_rs::ProtonDriveClient;
 use proton_gallery_rs::{CancellationToken, model::AccountId};
 use proton_sdk::{
     api::{HumanVerificationCredential, ResponseCode},
+    config::ProtonClientConfiguration,
     error::ProtonError,
     http::Tokens,
     login::{self, LoginError, Step},
@@ -18,6 +19,7 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::connector::{self, Connection, ServerConnector};
+use crate::held::{lock, read, write};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -83,6 +85,7 @@ impl Drop for Saved {
 impl Saved {
     fn restore(
         &self,
+        base: &ProtonClientConfiguration,
         connector: Option<&dyn ServerConnector>,
     ) -> Result<(ProtonApiSession, ProtonDriveClient, Connection)> {
         if self.version != 1
@@ -102,7 +105,7 @@ impl Saved {
             password_mode: PasswordMode::from_wire(self.password_mode.into()),
         };
         let connection = match (self.server.as_deref(), connector) {
-            (None, _) => connector::proton(super::client_configuration()),
+            (None, _) => connector::proton(base.clone()),
             // Never resume another server's session against Proton.
             (Some(_), None) => {
                 return Err(AuthError(
@@ -110,11 +113,7 @@ impl Saved {
                 ));
             }
             (Some(server), Some(connector)) => connector
-                .resume(
-                    server,
-                    self.server_state.as_deref(),
-                    super::client_configuration(),
-                )
+                .resume(server, self.server_state.as_deref(), base.clone())
                 .map_err(AuthError)?,
         };
         let session = ProtonApiSession::resume(connection.config.clone(), params)
@@ -152,6 +151,8 @@ struct State {
     connection: Option<Connection>,
 }
 pub struct AuthService {
+    /// How the app introduces itself; every connection starts from it.
+    base: ProtonClientConfiguration,
     vault: Arc<dyn CredentialVault>,
     gate: Arc<Mutex<Gate>>,
     state: tokio::sync::Mutex<State>,
@@ -162,7 +163,7 @@ pub struct AuthService {
     /// state lock: `None` is Proton.
     server: RwLock<Option<String>>,
     /// The account's SDK configuration, readable without the state lock.
-    config: RwLock<Option<proton_sdk::config::ProtonClientConfiguration>>,
+    config: RwLock<Option<ProtonClientConfiguration>>,
     /// Reaches servers other than Proton; `None` signs in to Proton only.
     connector: Option<Arc<dyn ServerConnector>>,
     /// The embedding host's album hiding, for a session it owns.
@@ -177,7 +178,7 @@ struct RefreshWriter {
 }
 impl RefreshWriter {
     fn write(&self, tokens: Tokens) {
-        let mut guard = self.gate.lock().unwrap();
+        let mut guard = lock(&self.gate);
         if guard.generation != self.generation {
             return;
         }
@@ -191,8 +192,11 @@ impl RefreshWriter {
     }
 }
 impl AuthService {
-    pub fn new(vault: Arc<dyn CredentialVault>) -> Self {
+    /// `base` says which app this is: see
+    /// [`client_configuration`](crate::client_configuration).
+    pub fn new(vault: Arc<dyn CredentialVault>, base: ProtonClientConfiguration) -> Self {
         Self {
+            base,
             vault,
             gate: Arc::new(Mutex::new(Gate {
                 generation: 0,
@@ -239,7 +243,7 @@ impl AuthService {
     /// The server the account is on, as its connector named it, or `None`
     /// for Proton.
     pub fn server(&self) -> Option<String> {
-        self.server.read().unwrap().clone()
+        read(&self.server).clone()
     }
     /// The album hiding `account`'s server offers: the embedding host's, or
     /// the connector's. `Ok(None)` on Proton and on servers without it.
@@ -258,25 +262,12 @@ impl AuthService {
             .await
             .map_err(AuthError)
     }
-    /// The SDK configuration of the signed-in account, or Proton's when no
-    /// one is signed in.
-    pub fn client_configuration(&self) -> proton_sdk::config::ProtonClientConfiguration {
-        self.config
-            .read()
-            .unwrap()
+    /// The SDK configuration of the signed-in account, or the app's for Proton
+    /// when no one is signed in.
+    pub fn client_configuration(&self) -> ProtonClientConfiguration {
+        read(&self.config)
             .clone()
-            .unwrap_or_else(super::client_configuration)
-    }
-    /// Use the host's live session without installing a second token refresh
-    /// callback.
-    #[deprecated(note = "renamed to `embedded`")]
-    pub async fn hosted(
-        vault: Arc<dyn CredentialVault>,
-        session: ProtonApiSession,
-        drive: ProtonDriveClient,
-        cancel: CancellationToken,
-    ) -> Result<Self> {
-        Self::embedded(vault, session, drive, cancel).await
+            .unwrap_or_else(|| self.base.clone())
     }
     /// Use the session of an app that embeds this one, without installing a
     /// second token refresh callback.
@@ -286,7 +277,7 @@ impl AuthService {
         drive: ProtonDriveClient,
         cancel: CancellationToken,
     ) -> Result<Self> {
-        let service = Self::new(vault);
+        let service = Self::new(vault, session.http().config().clone());
         let id = AccountId::new(session.user_id().as_str())
             .map_err(|_| AuthError("The host account is invalid."))?;
         let username = session.username().to_owned();
@@ -296,27 +287,27 @@ impl AuthService {
             drive,
             cancel: cancel.clone(),
         });
-        *service.active_id.write().unwrap() = Some(id);
-        *service.cancel.write().unwrap() = cancel;
+        *write(&service.active_id) = Some(id);
+        *write(&service.cancel) = cancel;
         service.publish(Stage::Connected, username, None);
         Ok(service)
     }
 
     pub fn status(&self) -> Status {
-        let mut value = self.status.read().unwrap().clone();
-        value.persistence_failed = self.gate.lock().unwrap().failed;
+        let mut value = read(&self.status).clone();
+        value.persistence_failed = lock(&self.gate).failed;
         value
     }
     pub fn account_id(&self) -> Option<AccountId> {
-        let status = self.status.read().unwrap();
+        let status = read(&self.status);
         if status.stage != Stage::Connected {
             return None;
         }
         // The immutable account ID is stored separately from the display username.
-        self.active_id.read().unwrap().clone()
+        read(&self.active_id).clone()
     }
     fn publish(&self, stage: Stage, username: String, url: Option<String>) {
-        *self.status.write().unwrap() = Status {
+        *write(&self.status) = Status {
             stage,
             username,
             verification_url: url,
@@ -347,23 +338,23 @@ impl AuthService {
         }
         let saved: Saved = serde_json::from_slice(&bytes)
             .map_err(|_| AuthError("The saved session is unreadable. Sign in again."))?;
-        let (session, drive, connection) = saved.restore(self.connector.as_deref())?;
+        let (session, drive, connection) = saved.restore(&self.base, self.connector.as_deref())?;
         let id = AccountId::new(saved.user_id.clone())
             .map_err(|_| AuthError("The saved account is invalid."))?;
         state.server = saved.server.clone();
-        *self.server.write().unwrap() = saved.server.clone();
-        *self.config.write().unwrap() = Some(connection.config.clone());
+        *write(&self.server) = saved.server.clone();
+        *write(&self.config) = Some(connection.config.clone());
         state.connection = Some(connection);
-        let generation = self.gate.lock().unwrap().generation;
+        let generation = lock(&self.gate).generation;
         self.attach_refresh(&session, saved.clone(), generation);
-        let cancel = self.cancel.read().unwrap().clone();
+        let cancel = read(&self.cancel).clone();
         state.account = Some(Account {
             id: id.clone(),
             session,
             drive,
             cancel,
         });
-        *self.active_id.write().unwrap() = Some(id);
+        *write(&self.active_id) = Some(id);
         self.publish(Stage::Connected, saved.username.clone(), None);
         Ok(())
     }
@@ -378,12 +369,12 @@ impl AuthService {
     }
     /// Interrupt an attempt/request immediately, before waiting for the state mutex.
     pub fn cancel(&self) {
-        self.cancel.read().unwrap().cancel();
+        read(&self.cancel).cancel();
     }
     /// Interrupt a challenge without racing a successful account commit.
     pub fn cancel_pending(&self) {
-        let _gate = self.gate.lock().unwrap();
-        if self.status.read().unwrap().stage != Stage::Connected {
+        let _gate = lock(&self.gate);
+        if read(&self.status).stage != Stage::Connected {
             self.cancel();
         }
     }
@@ -391,10 +382,10 @@ impl AuthService {
         // Serialize with refresh saves. A late refresh can never recreate a cleared session.
         let mut cleanup_error = None;
         {
-            let mut gate = self.gate.lock().unwrap();
+            let mut gate = lock(&self.gate);
             // Closing a dialog can race successful sign-in. A completed account
             // must remain usable; commit and cancellation share this gate.
-            if !sign_out && self.status.read().unwrap().stage == Stage::Connected {
+            if !sign_out && read(&self.status).stage == Stage::Connected {
                 return Ok(());
             }
             self.cancel();
@@ -411,10 +402,10 @@ impl AuthService {
             .map(|a| a.session)
             .or_else(|| state.pending.take().map(|p| p.session().clone()));
         *state = State::default();
-        *self.active_id.write().unwrap() = None;
-        *self.server.write().unwrap() = None;
-        *self.config.write().unwrap() = None;
-        *self.cancel.write().unwrap() = CancellationToken::new();
+        *write(&self.active_id) = None;
+        *write(&self.server) = None;
+        *write(&self.config) = None;
+        *write(&self.cancel) = CancellationToken::new();
         self.publish(Stage::SignedOut, String::new(), None);
         // Revocation is best effort, after local sign-out. Offline sign-out remains immediate.
         if let Some(session) = old {
@@ -456,7 +447,7 @@ impl AuthService {
             state.server = server;
         }
         let server = state.server.clone();
-        *self.server.write().unwrap() = server.clone();
+        *write(&self.server) = server.clone();
         let password = Zeroizing::new(password);
         let (username, password) = if answer.is_some() {
             state
@@ -480,21 +471,18 @@ impl AuthService {
             self.publish(Stage::SignedOut, username, None);
             return Err(AuthError("Enter your Proton username and password."));
         };
-        let cancel = self.cancel.read().unwrap().clone();
+        let cancel = read(&self.cancel).clone();
         let connection = match (state.connection.clone(), server.as_deref()) {
             (Some(connection), _) => connection,
-            (None, None) => connector::proton(super::client_configuration()),
+            (None, None) => connector::proton(self.base.clone()),
             (None, Some(server)) => {
                 let Some(connector) = self.connector.clone() else {
                     self.publish(Stage::SignedOut, username, None);
                     return Err(AuthError("This app signs in to Proton only."));
                 };
-                let connected = bounded(
-                    &cancel,
-                    connector.connect(server, super::client_configuration()),
-                )
-                .await
-                .and_then(|result| result.map_err(AuthError));
+                let connected = bounded(&cancel, connector.connect(server, self.base.clone()))
+                    .await
+                    .and_then(|result| result.map_err(AuthError));
                 match connected {
                     Ok(connection) => connection,
                     Err(e) => {
@@ -561,7 +549,7 @@ impl AuthService {
             .pending
             .take()
             .ok_or(AuthError("Start sign-in again."))?;
-        let cancel = self.cancel.read().unwrap().clone();
+        let cancel = read(&self.cancel).clone();
         let Ok(Ok(step)) = bounded(&cancel, pending.second_factor(&code)).await else {
             self.publish(Stage::SignedOut, String::new(), None);
             return Err(AuthError(
@@ -592,7 +580,7 @@ impl AuthService {
             return Err(AuthError("Enter your mailbox password."));
         }
         let mut state = self.state.lock().await;
-        let cancel = self.cancel.read().unwrap().clone();
+        let cancel = read(&self.cancel).clone();
         self.finish(&mut state, Some(password), &cancel).await
     }
     async fn finish(
@@ -644,11 +632,11 @@ impl AuthService {
                 .as_ref()
                 .and_then(|connection| connection.state.clone()),
         };
-        let (resumed, drive, connection) = saved.restore(self.connector.as_deref())?;
+        let (resumed, drive, connection) = saved.restore(&self.base, self.connector.as_deref())?;
         let id = AccountId::new(saved.user_id.clone())
             .map_err(|_| AuthError("Invalid account identifier."))?;
         {
-            let gate = self.gate.lock().unwrap();
+            let gate = lock(&self.gate);
             if cancel.is_cancelled() {
                 return Err(AuthError("Sign-in cancelled."));
             }
@@ -662,9 +650,9 @@ impl AuthService {
             });
             state.pending = None;
             state.verification = None;
-            *self.config.write().unwrap() = Some(connection.config.clone());
+            *write(&self.config) = Some(connection.config.clone());
             state.connection = Some(connection);
-            *self.active_id.write().unwrap() = Some(id);
+            *write(&self.active_id) = Some(id);
             self.publish(Stage::Connected, saved.username.clone(), None);
         }
         Ok(())
@@ -768,6 +756,9 @@ mod tests {
             Ok(())
         }
     }
+    fn service(vault: Arc<Vault>) -> AuthService {
+        AuthService::new(vault, crate::client_configuration("1.2.3"))
+    }
     fn saved() -> Saved {
         Saved {
             version: 1,
@@ -833,7 +824,7 @@ mod tests {
         on_server.server_state = Some("pinned-key".into());
         vault.save(&on_server.encode().unwrap()).unwrap();
         let connector = Arc::new(TestConnector::default());
-        let auth = AuthService::new(vault.clone()).with_connector(connector.clone());
+        let auth = service(vault.clone()).with_connector(connector.clone());
         auth.restore().await.unwrap();
         assert_eq!(
             *connector.resumed_with.lock().unwrap(),
@@ -853,8 +844,28 @@ mod tests {
         assert_eq!(auth.server(), None);
         assert_eq!(
             auth.client_configuration().base_url,
-            super::super::client_configuration().base_url
+            super::super::client_configuration("1.2.3").base_url
         );
+    }
+    #[tokio::test]
+    async fn a_panic_under_a_lock_leaves_the_account_usable() {
+        let vault = Arc::new(Vault::default());
+        vault.save(&saved().encode().unwrap()).unwrap();
+        let auth = Arc::new(service(vault));
+        let panicking = auth.clone();
+        std::thread::spawn(move || {
+            let _gate = panicking.gate.lock().unwrap();
+            let _status = panicking.status.write().unwrap();
+            let _cancel = panicking.cancel.write().unwrap();
+            panic!("while holding the locks");
+        })
+        .join()
+        .unwrap_err();
+        auth.restore().await.unwrap();
+        assert!(auth.account().await.is_ok());
+        assert_eq!(auth.status().stage, Stage::Connected);
+        auth.reset(true).await.unwrap();
+        assert_eq!(auth.status().stage, Stage::SignedOut);
     }
     #[tokio::test]
     async fn without_a_connector_a_session_on_another_server_is_never_sent_to_proton() {
@@ -862,20 +873,20 @@ mod tests {
         let mut on_server = saved();
         on_server.server = Some("https://drive.example.org/".into());
         vault.save(&on_server.encode().unwrap()).unwrap();
-        let auth = AuthService::new(vault);
+        let auth = service(vault);
         assert!(auth.restore().await.is_err());
         assert_eq!(auth.server(), None);
         assert!(auth.account().await.is_err());
     }
     #[test]
     fn without_a_connector_only_proton_is_a_server() {
-        let auth = AuthService::new(Arc::new(Vault::default()));
+        let auth = service(Arc::new(Vault::default()));
         assert!(!auth.has_connector());
         assert_eq!(auth.parse_server("").unwrap(), None);
         assert_eq!(auth.parse_server(" Proton ").unwrap(), None);
         assert!(auth.parse_server("https://drive.example.org").is_err());
-        let auth = AuthService::new(Arc::new(Vault::default()))
-            .with_connector(Arc::new(TestConnector::default()));
+        let auth =
+            service(Arc::new(Vault::default())).with_connector(Arc::new(TestConnector::default()));
         assert_eq!(
             auth.parse_server("https://drive.example.org")
                 .unwrap()
@@ -885,8 +896,8 @@ mod tests {
     }
     #[tokio::test]
     async fn a_failed_connect_ends_the_attempt_without_contacting_proton() {
-        let auth = AuthService::new(Arc::new(Vault::default()))
-            .with_connector(Arc::new(TestConnector::default()));
+        let auth =
+            service(Arc::new(Vault::default())).with_connector(Arc::new(TestConnector::default()));
         let error = auth
             .begin_at(
                 Some("https://drive.example.org".into()),
@@ -921,7 +932,7 @@ mod tests {
     async fn resume_is_offline_and_preserves_immutable_identity_without_a_password() {
         let vault = Arc::new(Vault::default());
         vault.save(&saved().encode().unwrap()).unwrap();
-        let auth = AuthService::new(vault.clone());
+        let auth = service(vault.clone());
         auth.restore().await.unwrap();
         assert_eq!(auth.status().stage, Stage::Connected);
         assert_eq!(auth.account_id().unwrap().as_str(), "immutable-id");
@@ -940,7 +951,7 @@ mod tests {
     #[tokio::test]
     async fn late_token_refresh_cannot_resurrect_a_signed_out_account() {
         let vault = Arc::new(Vault::default());
-        let auth = AuthService::new(vault.clone());
+        let auth = service(vault.clone());
         let writer = RefreshWriter {
             vault: vault.clone(),
             gate: auth.gate.clone(),
@@ -957,7 +968,7 @@ mod tests {
     #[tokio::test]
     async fn refresh_persistence_failures_surface_and_a_later_save_recovers() {
         let vault = Arc::new(Vault::default());
-        let auth = AuthService::new(vault.clone());
+        let auth = service(vault.clone());
         let writer = RefreshWriter {
             vault: vault.clone(),
             gate: auth.gate.clone(),
@@ -977,7 +988,7 @@ mod tests {
     async fn corrupt_or_future_session_is_reported_without_deleting_the_blob() {
         let vault = Arc::new(Vault::default());
         vault.save(b"corrupt").unwrap();
-        let auth = AuthService::new(vault.clone());
+        let auth = service(vault.clone());
         assert!(auth.restore().await.is_err());
         assert!(vault.load().unwrap().is_some());
         let mut future = saved();
@@ -1011,7 +1022,7 @@ mod tests {
     }
     #[tokio::test]
     async fn cancelling_verification_drops_its_credentials_and_rejects_late_tokens() {
-        let auth = AuthService::new(Arc::new(Vault::default()));
+        let auth = service(Arc::new(Vault::default()));
         auth.state.lock().await.verification =
             Some(("user".into(), Zeroizing::new(b"password".to_vec())));
         auth.publish(
@@ -1035,7 +1046,7 @@ mod tests {
         let vault = Arc::new(Vault::default());
         let bytes = saved().encode().unwrap();
         vault.save(&bytes).unwrap();
-        let auth = AuthService::new(vault.clone());
+        let auth = service(vault.clone());
         auth.restore().await.unwrap();
         let old = auth.account().await.unwrap();
         let writer = RefreshWriter {

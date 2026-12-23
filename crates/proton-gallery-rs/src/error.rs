@@ -22,14 +22,32 @@ pub enum Error {
     OfflineMiss,
     #[error("local media failed authentication or length validation")]
     CorruptObject,
-    #[error("remote source failed: {0}")]
-    Remote(&'static str),
+    /// A remote library failed. This crate knows no SDK, so the cause is
+    /// whatever error the source's own client has.
+    #[error("remote source failed: {action}")]
+    Remote {
+        action: &'static str,
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
     #[error("remote bytes do not match the selected revision")]
     RevisionMismatch,
     #[error("background operation failed")]
     Worker(#[from] tokio::task::JoinError),
     #[error("operating-system randomness is unavailable")]
     Random,
+}
+
+impl Error {
+    /// A call to a remote source that failed with `source` while `action`.
+    pub fn remote(
+        action: &'static str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::Remote {
+            action,
+            source: Some(Box::new(source)),
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

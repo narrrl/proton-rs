@@ -1,6 +1,6 @@
 [package]
 name = "proton-rs"
-description = "Shared building blocks for Proton Drive apps (credential storage, SQLite migrations, media caches, gallery core, Drive adapters), re-exported behind features"
+description = "Deprecated: depend on proton-auth-rs, proton-base-rs, proton-media-rs, proton-drive-tree-rs or the proton-gallery crates directly"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -40,3 +40,6 @@ all-features = true
 
 [lints]
 workspace = true
+
+[badges]
+maintenance = { status = "deprecated" }

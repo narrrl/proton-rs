@@ -1,8 +1,16 @@
-//! Shared building blocks for the Proton Drive app family
-//! (proton-drive-linux, Proton Gallery, Proton Stream).
+//! **Deprecated.** This crate only re-exported the `proton-*-rs` crates behind
+//! features. Depend on the crates you use directly: they are released on their
+//! own, and this one gets no more versions.
 //!
-//! This crate only re-exports the `proton-*-rs` crates behind features. Apps
-//! may depend on the individual crates directly instead.
+//! | Feature | Crate |
+//! |---|---|
+//! | `auth`, `auth-session`, `auth-keyring` | [`proton-auth-rs`](https://crates.io/crates/proton-auth-rs) |
+//! | `base`, `base-json` | [`proton-base-rs`](https://crates.io/crates/proton-base-rs) |
+//! | `media`, `media-image`, `media-drive` | [`proton-media-rs`](https://crates.io/crates/proton-media-rs) |
+//! | `drive-tree` | [`proton-drive-tree-rs`](https://crates.io/crates/proton-drive-tree-rs) |
+//! | `gallery` | [`proton-gallery-rs`](https://crates.io/crates/proton-gallery-rs) |
+//! | `gallery-drive` | [`proton-gallery-drive-rs`](https://crates.io/crates/proton-gallery-drive-rs) |
+//! | `gallery-app` | [`proton-gallery-app-rs`](https://crates.io/crates/proton-gallery-app-rs) |
 
 #[cfg(feature = "auth")]
 pub use proton_auth_rs as auth;

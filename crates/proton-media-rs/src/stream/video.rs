@@ -68,7 +68,7 @@ const MAX_CONCURRENT_BLOCKS_PER_READ: usize = 4;
 /// | 6     | 5.8 MiB/s | *worse* than serial: too shallow to overlap, still competing |
 /// | 12    | 8.7 MiB/s | no evictions |
 /// | 16    | 8.1–9.6 MiB/s | occasional evictions |
-/// | 32    | 7.8 MiB/s | regresses — see [`clamp_readahead`] |
+/// | 32    | 7.8 MiB/s | regresses — see `clamp_readahead` |
 ///
 /// Run-to-run spread is wide enough that 12 and 16 are not meaningfully
 /// different; 12 is chosen because it never evicted and wasted a third less

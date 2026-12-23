@@ -10,7 +10,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// File mode for [`write`]: owner read/write only. Config and state files of
+/// File mode for [`write`](fn@write): owner read/write only. Config and state files of
 /// these apps name accounts and shares, which other local users have no
 /// business reading.
 pub const PRIVATE_MODE: u32 = 0o600;
@@ -22,7 +22,7 @@ pub fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
     write_with_mode(path, contents, PRIVATE_MODE)
 }
 
-/// [`write`] with an explicit Unix file mode. Ignored on other platforms.
+/// [`write`](fn@write) with an explicit Unix file mode. Ignored on other platforms.
 pub fn write_with_mode(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
     let parent = parent_of(path);
     fs::create_dir_all(parent)?;
@@ -100,7 +100,7 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> crate::Result<O
         })
 }
 
-/// Write `value` to `path` as pretty JSON with [`write`].
+/// Write `value` to `path` as pretty JSON with [`write`](fn@write).
 #[cfg(feature = "json")]
 pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> crate::Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|source| crate::Error::Json {

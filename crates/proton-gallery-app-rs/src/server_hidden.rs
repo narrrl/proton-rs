@@ -119,13 +119,19 @@ impl App {
     /// call: an album it refused to hide, or photos it left in the
     /// timeline. Each is said once while the app runs; empty on Proton.
     pub fn take_server_hiding_notices(&self) -> Vec<String> {
-        std::mem::take(&mut self.server_hiding.lock().expect("notices").pending)
+        std::mem::take(
+            &mut self
+                .server_hiding
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending,
+        )
     }
 
     fn report_server_hiding(&self, album: &AlbumIdentity, outcome: Option<Outcome>) {
         self.server_hiding
             .lock()
-            .expect("notices")
+            .unwrap_or_else(|e| e.into_inner())
             .report(album, outcome);
     }
 

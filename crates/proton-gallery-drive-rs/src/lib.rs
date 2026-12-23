@@ -1,4 +1,5 @@
-//! Proton SDK 0.12 adapter. Protocol and cryptography remain in the SDK.
+//! Proton Drive and Photos as sources of the gallery core, and the account they
+//! are read with. Protocol and cryptography remain in the SDK.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -14,32 +15,35 @@ use tokio::sync::OnceCell;
 pub mod auth;
 pub mod connector;
 pub mod galleries;
+mod held;
 pub mod photos;
 
-/// The app-version string Proton identifies this client by.
+/// The SDK configuration of a Proton Gallery app at `version`, the app's own
+/// version such as `1.2.3`. Proton asks every client to say honestly which
+/// app and version it is, so this crate's version is no substitute.
 ///
-/// Format is `external-drive-<name>@<version>`. The API splits the part before
-/// `@` on `-`, so `<name>` must not contain one: `external-drive-proton-gallery`
-/// is rejected on every request with `2064 Invalid section name`.
-pub const APP_VERSION: &str = concat!(
-    "external-drive-protongallery@",
-    env!("CARGO_PKG_VERSION"),
-    "-alpha"
-);
+/// The app version reads `external-drive-<name>@<version>-<channel>`. The API
+/// splits the part before `@` on `-`, so `<name>` must not contain one:
+/// `external-drive-proton-gallery` is rejected on every request with
+/// `2064 Invalid section name`.
+pub fn client_configuration(version: &str) -> proton_sdk::config::ProtonClientConfiguration {
+    proton_sdk::config::ProtonClientConfiguration::new(app_version(version))
+        .with_user_agent(format!("proton-gallery/{version}"))
+}
 
-pub fn client_configuration() -> proton_sdk::config::ProtonClientConfiguration {
-    proton_sdk::config::ProtonClientConfiguration::new(APP_VERSION)
-        .with_user_agent(concat!("proton-gallery/", env!("CARGO_PKG_VERSION")))
+fn app_version(version: &str) -> String {
+    format!("external-drive-protongallery@{version}-alpha")
 }
 
 #[cfg(test)]
 mod app_version_tests {
     #[test]
     fn app_name_section_has_no_extra_hyphen() {
-        let (name, version) = super::APP_VERSION.split_once('@').unwrap();
+        let app_version = super::app_version("1.2.3");
+        let (name, version) = app_version.split_once('@').unwrap();
         assert_eq!(name.split('-').count(), 3, "{name}");
         assert!(name.starts_with("external-drive-"));
-        assert!(version.starts_with(env!("CARGO_PKG_VERSION")));
+        assert_eq!(version, "1.2.3-alpha");
     }
 }
 
@@ -62,7 +66,9 @@ impl Listing {
     }
 }
 
-/// SDK 0.12 collects child IDs before returning them. This adapter bounds node
+/// A Drive folder as a media source.
+///
+/// The SDK collects child IDs before returning them. This adapter bounds node
 /// decryption per page, but deliberately does not claim incremental ID listing.
 pub struct ProtonFolderSource {
     spec: SourceSpec,
@@ -82,7 +88,9 @@ impl ProtonFolderSource {
                     .client
                     .enumerate_folder_children_node_uids(&folder)
                     .await
-                    .map_err(|_| Error::Remote("could not list Proton folder children"))?;
+                    .map_err(|error| {
+                        Error::remote("could not list Proton folder children", error)
+                    })?;
                 Ok(Listing::new(nodes))
             })
             .await
@@ -108,7 +116,7 @@ impl ProtonFolderSource {
             result = async {
                 let mut folders=Vec::new();
                 for batch in self.listing().await?.nodes.chunks(PageSize::MAX) {
-                    let nodes=self.client.enumerate_nodes(batch).await.map_err(|_|Error::Remote("could not decrypt child albums"))?;
+                    let nodes=self.client.enumerate_nodes(batch).await.map_err(|error| Error::remote("could not decrypt child albums", error))?;
                     folders.extend(nodes.into_iter().filter(|n| n.is_folder() && !n.trashed));
                 }
                 Ok(folders)
@@ -148,7 +156,9 @@ impl ProtonFolderSource {
             .client
             .open_revision_at(&node_uid(asset), revision.as_str())
             .await
-            .map_err(|_| Error::Remote("could not open the requested Proton revision"))?;
+            .map_err(|error| {
+                Error::remote("could not open the requested Proton revision", error)
+            })?;
         let descriptor = RevisionDescriptor::new(
             asset.clone(),
             RevisionId::new(reader.revision_id())?,
@@ -201,7 +211,7 @@ impl MediaSource for ProtonFolderSource {
                 if offset > listing.nodes.len() { return Err(Error::Invalid("Proton cursor exceeds folder listing".into())); }
                 let end = offset.saturating_add(limit.get()).min(listing.nodes.len());
                 let nodes = self.client.enumerate_nodes(&listing.nodes[offset..end]).await
-                    .map_err(|_| Error::Remote("could not decrypt a Proton metadata page"))?;
+                    .map_err(|error| Error::remote("could not decrypt a Proton metadata page", error))?;
                 let assets = nodes.into_iter().filter_map(|node| match to_asset(&self.spec.account, node) {
                     Ok(Some(asset)) => Some(Ok(asset)), Ok(None) => None, Err(e) => Some(Err(e)),
                 }).collect::<Result<Vec<_>>>()?;
@@ -278,7 +288,7 @@ impl BlockSource for ProtonBlocks {
             biased;
             _ = cancel.cancelled() => Err(Error::Cancelled),
             bytes = self.reader.read_at(offset, length) => {
-                let bytes = bytes.map_err(|_| Error::Remote("Proton range read failed"))?;
+                let bytes = bytes.map_err(|error| Error::remote("Proton range read failed", error))?;
                 if bytes.len() as u64 != length { return Err(Error::RevisionMismatch); }
                 Ok(bytes)
             }

@@ -104,7 +104,10 @@ impl MediaSource for SyntheticSource {
             _ = tokio::time::sleep(self.delay) => {},
         }
         if self.fail_at.is_some_and(|failure| offset >= failure) {
-            return Err(Error::Remote("injected source failure"));
+            return Err(Error::Remote {
+                action: "injected source failure",
+                source: None,
+            });
         }
         let end = (offset + limit.get()).min(self.count);
         Ok(SourcePage {

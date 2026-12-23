@@ -108,7 +108,7 @@ impl App {
             biased;
             _ = account.cancel.cancelled() => Err(Error::Cancelled),
             result = tokio::time::timeout(std::time::Duration::from_secs(90), task) =>
-                result.map_err(|_| Error::message("Proton took too long to update this public link."))?,
+                result.map_err(|_| Error::Timeout("Proton took too long to update this public link."))?,
         }
     }
 

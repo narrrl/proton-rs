@@ -64,7 +64,7 @@ impl ProtonPhotosSource {
             biased;
             _ = cancel.cancelled()=>Err(Error::Cancelled),
             result=self.client.download_thumbnail(&uid,ThumbnailType::Thumbnail)=> {
-                let bytes=result.map_err(|_|Error::Remote("could not load Photos thumbnail"))?;
+                let bytes=result.map_err(|error| Error::remote("could not load Photos thumbnail", error))?;
                 if bytes.as_ref().is_some_and(|b|b.len()>4*1024*1024) { return Err(Error::Invalid("Photos thumbnail exceeds budget".into())); }
                 Ok(bytes)
             }
@@ -100,7 +100,7 @@ impl ProtonPhotosSource {
             biased;
             _ = cancel.cancelled() => return Err(Error::Cancelled),
             result = self.client.find_missing_thumbnails(&uids) => result
-                .map_err(|_| Error::Remote("could not check Photos thumbnails"))?,
+                .map_err(|error| Error::remote("could not check Photos thumbnails", error))?,
         };
         Ok(matching(assets, &missing))
     }
@@ -145,7 +145,7 @@ impl MediaSource for ProtonPhotosSource {
             _=cancel.cancelled()=>Err(Error::Cancelled),
             result=async {
                 let listing=self.listing.get_or_try_init(||async {
-                    let mut entries=self.client.enumerate_timeline().await.map_err(|_|Error::Remote("could not list Proton Photos"))?;
+                    let mut entries=self.client.enumerate_timeline().await.map_err(|error| Error::remote("could not list Proton Photos", error))?;
                     entries.sort_by(|a,b| b.capture_time.cmp(&a.capture_time).then_with(||b.uid.volume_id.as_str().cmp(a.uid.volume_id.as_str())).then_with(||b.uid.link_id.as_str().cmp(a.uid.link_id.as_str())));
                     let mut hash=Sha256::new();
                     for entry in &entries {
@@ -170,10 +170,10 @@ impl MediaSource for ProtonPhotosSource {
                 let end=offset.saturating_add(limit.get()).min(listing.entries.len());
                 let entries=&listing.entries[offset..end];
                 let uids:Vec<NodeUid>=entries.iter().map(|e|e.uid.clone()).collect();
-                let nodes=self.client.enumerate_nodes(&uids).await.map_err(|_|Error::Remote("could not decrypt Photos metadata"))?;
+                let nodes=self.client.enumerate_nodes(&uids).await.map_err(|error| Error::remote("could not decrypt Photos metadata", error))?;
                 let mut assets=Vec::new();
                 for node in nodes {
-                    let time=entries.iter().find(|e|e.uid==node.uid).ok_or(Error::Remote("Photos returned an unexpected node"))?.capture_time;
+                    let time=entries.iter().find(|e|e.uid==node.uid).ok_or(Error::Remote{action:"Photos returned an unexpected node",source:None})?.capture_time;
                     if let Some(asset)=project(&self.spec.account,node,time)? { assets.push(asset); }
                 }
                 Ok(SourcePage{assets,next:(end<listing.entries.len()).then(||format!("{}:{end}",listing.fingerprint))})
