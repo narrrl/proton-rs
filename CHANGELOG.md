@@ -4,7 +4,7 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
-## [Unreleased]
+## proton-sdk 0.18 - 2026-12-23
 
 proton-gallery-app-rs 0.6.0, proton-gallery-drive-rs 0.6.0, proton-gallery-rs
 0.3.0, proton-auth-rs 0.7.0, proton-media-rs 0.7.0, proton-drive-tree-rs 0.6.0,
