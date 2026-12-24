@@ -4,6 +4,15 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## proton-gallery-rs 0.3.1 - 2026-12-24
+
+### Added
+
+- **Map markers that stay put while the map is dragged** (proton-gallery-rs).
+  `markers::MarkerIndex` groups all photos once for every zoom level, instead of
+  the ones on screen for every frame. A marker sits where photos were taken, falls
+  apart only into its own photos, and says at which zoom it does.
+
 ## proton-auth-rs 0.7.2, proton-gallery-drive-rs 0.6.1 - 2026-12-24
 
 ### Added
