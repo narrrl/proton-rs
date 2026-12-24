@@ -12,6 +12,7 @@ pub mod grouping;
 pub mod indexer;
 pub mod library;
 pub mod local;
+pub mod markers;
 pub mod model;
 pub mod outline;
 pub mod phone;
