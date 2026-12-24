@@ -4,9 +4,23 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
-## Unreleased
+## proton-auth-rs 0.7.2, proton-gallery-drive-rs 0.6.1 - 2026-12-24
 
-proton-auth-rs 0.7.1.
+### Added
+
+- **Renewed tokens survive a keyring that refuses them** (proton-auth-rs, feature
+  `session`). `SessionKeeper` saves every token renewal into the saved session and
+  tries again until the store takes it. Refresh tokens work once, so until now a
+  refused save meant a new sign-in at the next start. It leaves a newer sign-in
+  alone, and writes nothing after `retire`.
+
+### Fixed
+
+- **The gallery saves a renewed session again when the vault refuses it**
+  (proton-gallery-drive-rs). It showed `persistence_failed` and waited for the next
+  renewal; now the flag clears as soon as a new try succeeds.
+
+## proton-auth-rs 0.7.1 - 2026-12-23
 
 ### Added
 

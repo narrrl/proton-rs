@@ -2503,7 +2503,7 @@ dependencies = [
 
 [[package]]
 name = "proton-auth-rs"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "apple-native-keyring-store",
  "dbus",
@@ -2598,10 +2598,11 @@ dependencies = [
 
 [[package]]
 name = "proton-gallery-drive-rs"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "hex",
+ "proton-auth-rs",
  "proton-drive-rs",
  "proton-drive-tree-rs",
  "proton-gallery-rs",
