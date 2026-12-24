@@ -1,12 +1,12 @@
 //! Single-account authentication. Passwords live only in a pending attempt;
 //! only tokens and derived key passphrases enter the platform secret vault.
+use proton_auth_rs::{SecretStore, SessionKeeper};
 use proton_drive_rs::ProtonDriveClient;
 use proton_gallery_rs::{CancellationToken, model::AccountId};
 use proton_sdk::{
     api::{HumanVerificationCredential, ResponseCode},
     config::ProtonClientConfiguration,
     error::ProtonError,
-    http::Tokens,
     login::{self, LoginError, Step},
     session::{PasswordMode, ProtonApiSession, ResumeParameters},
 };
@@ -136,9 +136,27 @@ impl Saved {
             .map_err(|_| AuthError("The session couldn’t be saved securely."))
     }
 }
-struct Gate {
-    generation: u64,
-    failed: bool,
+/// The app's vault, as the shared session keeper takes it. It holds one
+/// session, so the key names nothing.
+struct VaultStore(Arc<dyn CredentialVault>);
+impl SecretStore for VaultStore {
+    fn set(&self, _: &str, value: &str) -> proton_auth_rs::Result<()> {
+        self.0.save(value.as_bytes()).map_err(store_error)
+    }
+    fn get(&self, _: &str) -> proton_auth_rs::Result<Option<String>> {
+        let Some(bytes) = self.0.load().map_err(store_error)?.map(Zeroizing::new) else {
+            return Ok(None);
+        };
+        std::str::from_utf8(&bytes)
+            .map(|text| Some(text.to_owned()))
+            .map_err(|_| proton_auth_rs::Error::Store("not text".into()))
+    }
+    fn delete(&self, _: &str) -> proton_auth_rs::Result<()> {
+        self.0.clear().map_err(store_error)
+    }
+}
+fn store_error(error: AuthError) -> proton_auth_rs::Error {
+    proton_auth_rs::Error::Store(error.to_string())
 }
 #[derive(Default)]
 struct State {
@@ -154,7 +172,9 @@ pub struct AuthService {
     /// How the app introduces itself; every connection starts from it.
     base: ProtonClientConfiguration,
     vault: Arc<dyn CredentialVault>,
-    gate: Arc<Mutex<Gate>>,
+    /// Saves renewed tokens while an account is connected. A commit, a
+    /// cancellation and a sign-out share this lock.
+    keeper: Mutex<Option<SessionKeeper>>,
     state: tokio::sync::Mutex<State>,
     status: Arc<RwLock<Status>>,
     active_id: RwLock<Option<AccountId>>,
@@ -169,28 +189,6 @@ pub struct AuthService {
     /// The embedding host's album hiding, for a session it owns.
     privacy: Option<Arc<dyn connector::AlbumPrivacy>>,
 }
-// Does not hold a session/HTTP client: the callback cannot create an Arc cycle.
-struct RefreshWriter {
-    vault: Arc<dyn CredentialVault>,
-    gate: Arc<Mutex<Gate>>,
-    template: Saved,
-    generation: u64,
-}
-impl RefreshWriter {
-    fn write(&self, tokens: Tokens) {
-        let mut guard = lock(&self.gate);
-        if guard.generation != self.generation {
-            return;
-        }
-        let mut saved = self.template.clone();
-        saved.access_token = tokens.access_token;
-        saved.refresh_token = tokens.refresh_token;
-        guard.failed = match saved.encode() {
-            Ok(bytes) => self.vault.save(&bytes).is_err(),
-            Err(_) => true,
-        };
-    }
-}
 impl AuthService {
     /// `base` says which app this is: see
     /// [`client_configuration`](crate::client_configuration).
@@ -198,10 +196,7 @@ impl AuthService {
         Self {
             base,
             vault,
-            gate: Arc::new(Mutex::new(Gate {
-                generation: 0,
-                failed: false,
-            })),
+            keeper: Mutex::new(None),
             state: tokio::sync::Mutex::new(State::default()),
             status: Arc::new(RwLock::new(Status::default())),
             active_id: RwLock::new(None),
@@ -295,7 +290,9 @@ impl AuthService {
 
     pub fn status(&self) -> Status {
         let mut value = read(&self.status).clone();
-        value.persistence_failed = lock(&self.gate).failed;
+        value.persistence_failed = lock(&self.keeper)
+            .as_ref()
+            .is_some_and(SessionKeeper::is_unsaved);
         value
     }
     pub fn account_id(&self) -> Option<AccountId> {
@@ -314,16 +311,9 @@ impl AuthService {
             persistence_failed: false,
         };
     }
-    fn attach_refresh(&self, session: &ProtonApiSession, template: Saved, generation: u64) {
-        let writer = RefreshWriter {
-            vault: self.vault.clone(),
-            gate: self.gate.clone(),
-            template,
-            generation,
-        };
-        session
-            .http()
-            .set_on_tokens_refreshed(move |tokens| writer.write(tokens));
+    /// Save the tokens `session` renews. The vault holds it with `refresh`.
+    fn keep(&self, session: &ProtonApiSession, refresh: &str) -> SessionKeeper {
+        SessionKeeper::attach(session, VaultStore(self.vault.clone()), "session", refresh)
     }
     pub async fn restore(&self) -> Result<()> {
         let mut state = self.state.lock().await;
@@ -345,8 +335,7 @@ impl AuthService {
         *write(&self.server) = saved.server.clone();
         *write(&self.config) = Some(connection.config.clone());
         state.connection = Some(connection);
-        let generation = lock(&self.gate).generation;
-        self.attach_refresh(&session, saved.clone(), generation);
+        *lock(&self.keeper) = Some(self.keep(&session, &saved.refresh_token));
         let cancel = read(&self.cancel).clone();
         state.account = Some(Account {
             id: id.clone(),
@@ -373,7 +362,7 @@ impl AuthService {
     }
     /// Interrupt a challenge without racing a successful account commit.
     pub fn cancel_pending(&self) {
-        let _gate = lock(&self.gate);
+        let _keeper = lock(&self.keeper);
         if read(&self.status).stage != Stage::Connected {
             self.cancel();
         }
@@ -382,18 +371,19 @@ impl AuthService {
         // Serialize with refresh saves. A late refresh can never recreate a cleared session.
         let mut cleanup_error = None;
         {
-            let mut gate = lock(&self.gate);
+            let mut keeper = lock(&self.keeper);
             // Closing a dialog can race successful sign-in. A completed account
-            // must remain usable; commit and cancellation share this gate.
+            // must remain usable; commit and cancellation share this lock.
             if !sign_out && read(&self.status).stage == Stage::Connected {
                 return Ok(());
             }
             self.cancel();
+            if let Some(keeper) = keeper.take() {
+                keeper.retire();
+            }
             if sign_out {
                 cleanup_error = self.vault.clear().err();
             }
-            gate.generation += 1;
-            gate.failed = false;
         }
         let mut state = self.state.lock().await;
         let old = state
@@ -636,12 +626,12 @@ impl AuthService {
         let id = AccountId::new(saved.user_id.clone())
             .map_err(|_| AuthError("Invalid account identifier."))?;
         {
-            let gate = lock(&self.gate);
+            let mut keeper = lock(&self.keeper);
             if cancel.is_cancelled() {
                 return Err(AuthError("Sign-in cancelled."));
             }
             self.vault.save(&saved.encode()?)?;
-            self.attach_refresh(&resumed, saved.clone(), gate.generation);
+            *keeper = Some(self.keep(&resumed, &saved.refresh_token));
             state.account = Some(Account {
                 id: id.clone(),
                 session: resumed,
@@ -730,6 +720,7 @@ fn friendly(error: &ProtonError) -> AuthError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proton_sdk::http::Tokens;
     use std::sync::atomic::{AtomicBool, Ordering};
     #[derive(Default)]
     struct Vault {
@@ -854,7 +845,7 @@ mod tests {
         let auth = Arc::new(service(vault));
         let panicking = auth.clone();
         std::thread::spawn(move || {
-            let _gate = panicking.gate.lock().unwrap();
+            let _keeper = panicking.keeper.lock().unwrap();
             let _status = panicking.status.write().unwrap();
             let _cancel = panicking.cancel.write().unwrap();
             panic!("while holding the locks");
@@ -948,41 +939,40 @@ mod tests {
         auth.cancel();
         assert!(auth.account().await.is_err());
     }
+    async fn restored(vault: &Arc<Vault>) -> (AuthService, SessionKeeper) {
+        vault.save(&saved().encode().unwrap()).unwrap();
+        let auth = service(vault.clone());
+        auth.restore().await.unwrap();
+        let keeper = lock(&auth.keeper).clone().unwrap();
+        (auth, keeper)
+    }
+    fn held(vault: &Vault) -> Saved {
+        serde_json::from_slice(&vault.load().unwrap().unwrap()).unwrap()
+    }
     #[tokio::test]
     async fn late_token_refresh_cannot_resurrect_a_signed_out_account() {
         let vault = Arc::new(Vault::default());
-        let auth = service(vault.clone());
-        let writer = RefreshWriter {
-            vault: vault.clone(),
-            gate: auth.gate.clone(),
-            template: saved(),
-            generation: 0,
-        };
-        writer.write(tokens());
-        assert!(vault.load().unwrap().is_some());
+        let (auth, keeper) = restored(&vault).await;
+        keeper.renewed(tokens());
+        assert_eq!(held(&vault).refresh_token, "rotated-refresh");
         auth.reset(true).await.unwrap();
-        writer.write(tokens());
+        keeper.renewed(tokens());
         assert!(vault.load().unwrap().is_none());
         assert!(auth.account_id().is_none());
     }
     #[tokio::test]
-    async fn refresh_persistence_failures_surface_and_a_later_save_recovers() {
+    async fn refresh_persistence_failures_surface_until_the_save_succeeds() {
         let vault = Arc::new(Vault::default());
-        let auth = service(vault.clone());
-        let writer = RefreshWriter {
-            vault: vault.clone(),
-            gate: auth.gate.clone(),
-            template: saved(),
-            generation: 0,
-        };
+        let (auth, keeper) = restored(&vault).await;
         vault.fail.store(true, Ordering::Relaxed);
-        writer.write(tokens());
+        keeper.renewed(tokens());
         assert!(auth.status().persistence_failed);
         vault.fail.store(false, Ordering::Relaxed);
-        writer.write(tokens());
+        keeper.flush().unwrap();
         assert!(!auth.status().persistence_failed);
-        let restored: Saved = serde_json::from_slice(&vault.load().unwrap().unwrap()).unwrap();
+        let restored = held(&vault);
         assert_eq!(restored.refresh_token, "rotated-refresh");
+        assert_eq!(restored.key_passphrases, saved().key_passphrases);
     }
     #[tokio::test]
     async fn corrupt_or_future_session_is_reported_without_deleting_the_blob() {
@@ -1045,21 +1035,13 @@ mod tests {
     async fn failed_keyring_deletion_still_invalidates_old_refresh_writers() {
         let vault = Arc::new(Vault::default());
         let bytes = saved().encode().unwrap();
-        vault.save(&bytes).unwrap();
-        let auth = service(vault.clone());
-        auth.restore().await.unwrap();
+        let (auth, keeper) = restored(&vault).await;
         let old = auth.account().await.unwrap();
-        let writer = RefreshWriter {
-            vault: vault.clone(),
-            gate: auth.gate.clone(),
-            template: saved(),
-            generation: 0,
-        };
         vault.fail_clear.store(true, Ordering::Relaxed);
         assert!(auth.reset(true).await.is_err());
         assert!(old.cancel.is_cancelled());
         assert_eq!(auth.status().stage, Stage::SignedOut);
-        writer.write(tokens());
+        keeper.renewed(tokens());
         assert_eq!(vault.load().unwrap().unwrap().as_slice(), bytes.as_slice());
         vault.fail_clear.store(false, Ordering::Relaxed);
         auth.reset(true).await.unwrap();

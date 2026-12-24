@@ -10,7 +10,8 @@
 //! - [`MemoryStore`] keeps secrets for this process only: for tests, and for a
 //!   session the user chose not to remember.
 //! - `StoredSession` and `StoredPassphrases` (feature `session`) are the one
-//!   layout the apps save a session in.
+//!   layout the apps save a session in, and `SessionKeeper` keeps it current
+//!   when Proton renews the tokens.
 //! - `device_auth` (feature `device-auth`) asks for the user's password or
 //!   Windows Hello, on Linux and Windows.
 //! - `browser_captcha` (feature `browser-captcha`) shows Proton's CAPTCHA in
@@ -27,6 +28,8 @@ mod chunked;
     any(target_os = "linux", target_os = "windows")
 ))]
 pub mod device_auth;
+#[cfg(feature = "session")]
+mod keeper;
 #[cfg(all(
     feature = "keyring",
     not(any(target_os = "android", target_os = "ios"))
@@ -44,6 +47,8 @@ pub mod session;
 mod stored;
 
 pub use chunked::{CHUNK_HEADER, Chunked, ENTRY_UNITS};
+#[cfg(feature = "session")]
+pub use keeper::SessionKeeper;
 #[cfg(all(
     feature = "keyring",
     not(any(target_os = "android", target_os = "ios"))

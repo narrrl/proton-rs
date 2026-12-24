@@ -25,6 +25,8 @@ Proton Gallery, Proton Stream).
 - `StoredSession` and `StoredPassphrases` (feature `session`): the layout the
   apps save a session in, with the conversions from and to proton-sdk. An app
   that saves more embeds them with `#[serde(flatten)]`.
+- `SessionKeeper` (feature `session`): saves every token renewal into the stored
+  session, tries again when the store refuses, and leaves a newer sign-in alone.
 - `device_auth` (feature `device-auth`): asks for the user's password through
   polkit on Linux, or for Windows Hello. On Linux the app installs a polkit
   policy with its action.
