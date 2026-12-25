@@ -257,6 +257,12 @@ impl App {
                 let drive = &account.drive;
                 async move {
                     let fresh = cached.is_none();
+                    // Known before the picture is ever opened, so the grid can
+                    // give it its place.
+                    let shape = node
+                        .as_ref()
+                        .and_then(|node| node.photo.as_ref()?.media)
+                        .and_then(|media| media.display_size());
                     let location = if let Some(cached) = cached {
                         Ok(cached)
                     } else if let Some(node) = node {
@@ -274,7 +280,7 @@ impl App {
                     } else {
                         Err(())
                     };
-                    (index, asset, fresh, location)
+                    (index, asset, fresh, location, shape)
                 }
             });
         let completed = tokio::select! {
@@ -284,7 +290,15 @@ impl App {
         };
         let mut found = Vec::new();
         let mut failures = Vec::new();
-        for (index, asset, fresh, location) in completed {
+        for (index, asset, fresh, location, shape) in completed {
+            if let Some((width, height)) = shape
+                && let Err(error) = self
+                    .catalog
+                    .remember_shape(asset.key.clone(), width, height)
+                    .await
+            {
+                tracing::debug!(%error, "A photo’s claimed size was not kept");
+            }
             let Ok(location) = location else {
                 batch.failed += 1;
                 failures.push((asset.key, asset.revision.as_ref().map(ToString::to_string)));

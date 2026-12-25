@@ -40,6 +40,10 @@ pub struct Poll {
     /// Proton could not say what changed since the cursor: treat every tree on
     /// the volume as changed.
     pub gap: bool,
+    /// The account may not read this volume any more: a share that ended, or a
+    /// volume that is gone. `gap` is set with it. Every later poll says the
+    /// same, so stop polling once this is acted on.
+    pub access_lost: bool,
 }
 
 impl Poll {
@@ -66,6 +70,7 @@ pub async fn poll(
     let events = client.enumerate_events(scope, cursor).await?;
     let mut touched = Vec::new();
     let mut gap = false;
+    let mut access_lost = false;
     for event in &events {
         client.invalidate_caches_for_event(event).await?;
         match event {
@@ -88,7 +93,11 @@ pub async fn poll(
                 parent: parent_node_uid.clone(),
                 removed: true,
             }),
-            DriveEvent::ContinuityLost { .. } | DriveEvent::ScopeAccessLost { .. } => gap = true,
+            DriveEvent::ContinuityLost { .. } => gap = true,
+            DriveEvent::ScopeAccessLost { .. } => {
+                gap = true;
+                access_lost = true;
+            }
             _ => {}
         }
     }
@@ -105,6 +114,7 @@ pub async fn poll(
         cursor,
         touched,
         gap,
+        access_lost,
     })
 }
 
@@ -183,6 +193,7 @@ mod tests {
             cursor: DriveEventId::new("cursor"),
             touched,
             gap,
+            access_lost: false,
         }
     }
 

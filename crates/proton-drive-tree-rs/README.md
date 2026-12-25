@@ -16,7 +16,8 @@ family ([proton-rs](https://github.com/narrrl/proton-rs)).
   changed". `poll` returns the nodes touched since a cursor (and invalidates the
   SDK's caches for them); `TreeIndex` is a crawled tree's node ids and says
   whether a poll concerns it. A gap in the feed counts as a change to every
-  tree. Only account trees have a feed; a public link has none.
+  tree, and `access_lost` says that the volume is closed to the account, so that
+  polling it can stop. Only account trees have a feed; a public link has none.
 
 ```rust,no_run
 # async fn demo(tree: proton_drive_tree_rs::DriveTree) -> Result<(), Box<dyn std::error::Error>> {
