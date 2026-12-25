@@ -319,8 +319,8 @@ mod tests {
         let batches = ThumbnailBatches::default();
         let ended = Arc::new(AtomicUsize::new(0));
         let guard = Ended(ended.clone());
-        let endless = move |_: Vec<NodeUid>, _: Deliver| async move {
-            let _guard = guard;
+        let endless = move |_: Vec<NodeUid>, deliver: Deliver| async move {
+            let _held = (guard, deliver);
             std::future::pending::<()>().await;
         };
         let tile = batches.get(PHOTOS, uid(1), endless);
