@@ -6,7 +6,11 @@ follow semantic versioning.
 
 ## Unreleased
 
-Needs `proton-sdk` and `proton-drive-rs` 0.19.
+## proton-sdk 0.19 - 2026-12-25
+
+proton-gallery-app-rs 0.7.0, proton-gallery-drive-rs 0.7.0, proton-gallery-rs
+0.3.2, proton-auth-rs 0.8.0, proton-media-rs 0.8.0 and proton-drive-tree-rs 0.7.0.
+They need `proton-sdk` and `proton-drive-rs` 0.19.
 
 ### Added
 
@@ -20,6 +24,17 @@ Needs `proton-sdk` and `proton-drive-rs` 0.19.
 
 ### Changed
 
+- **Thumbnails a grid asks for together are fetched together**
+  (proton-gallery-app-rs). `App::thumbnail` waits 8 ms for other tiles and asks for
+  up to 60 pictures at once, so the details and addresses of a screen of photos take
+  two requests instead of two per photo. Each tile still gets its own picture as soon
+  as it is there, or its own error.
+- **The timeline opens faster** (proton-gallery-rs). `Catalog::timeline_outline` and
+  its filtered forms read Proton's photos and the phone's in the order of their index
+  instead of sorting them all, and look for hidden albums only if there are any. A
+  library of 12,000 photos took 490 ms, now 190 ms.
+- **Breaking:** proton-sdk 0.19, whose types are part of the interface of all of these
+  except proton-gallery-rs.
 - **Breaking:** `changes::Poll` has a new public field, `access_lost`
   (proton-drive-tree-rs).
 

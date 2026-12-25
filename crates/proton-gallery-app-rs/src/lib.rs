@@ -37,6 +37,7 @@ mod server_hidden;
 pub mod sharing;
 pub mod sync;
 pub mod thumbnail_absence;
+mod thumbnail_batches;
 pub mod video;
 
 pub use account::{AccountState, SignInStage};
@@ -97,6 +98,8 @@ pub struct App {
     generation: AtomicU64,
     /// Photos Proton said have no thumbnail ([`thumbnail_absence`]).
     thumbnail_absence: std::sync::Mutex<thumbnail_absence::ThumbnailAbsence>,
+    /// Collects the thumbnails a grid asks for ([`thumbnail_batches`]).
+    thumbnail_batches: thumbnail_batches::ThumbnailBatches,
     /// What the server's album hiding has to tell the user
     /// ([`App::take_server_hiding_notices`]).
     server_hiding: std::sync::Mutex<server_hidden::Notices>,
@@ -224,6 +227,7 @@ impl App {
             cleanup: RwLock::new(cleanup),
             generation: AtomicU64::new(0),
             thumbnail_absence: Default::default(),
+            thumbnail_batches: Default::default(),
             server_hiding: Default::default(),
             root,
         })
