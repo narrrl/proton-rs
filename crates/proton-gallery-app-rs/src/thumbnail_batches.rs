@@ -24,6 +24,8 @@ use proton_sdk::error::ProtonError;
 use proton_sdk::ids::NodeUid;
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 
+use crate::Generation;
+
 /// How long a batch waits for more tiles. Short enough not to be seen.
 const WAIT: Duration = Duration::from_millis(8);
 /// Pictures in one batch, about a screen of tiles.
@@ -38,8 +40,8 @@ pub type Deliver = Box<dyn FnMut(FileThumbnail) + Send>;
 /// What pictures must have in common to share a batch.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Group {
-    /// The session they are asked for with ([`App::generation`](crate::App)).
-    pub generation: u64,
+    /// The session they are asked for with.
+    pub generation: Generation,
     pub in_photos: bool,
     pub kind: ThumbnailType,
 }
@@ -77,7 +79,7 @@ impl ThumbnailBatches {
     pub async fn get<F, Fetching>(&self, group: Group, uid: NodeUid, fetch: F) -> Thumbnail
     where
         F: FnOnce(Vec<NodeUid>, Deliver) -> Fetching + Send + 'static,
-        Fetching: Future<Output = ()> + Send,
+        Fetching: Future<Output = ()> + Send + 'static,
     {
         let (reply, answer) = oneshot::channel();
         let tile = Tile { uid, reply };
@@ -183,7 +185,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const PHOTOS: Group = Group {
-        generation: 1,
+        generation: Generation(1),
         in_photos: true,
         kind: ThumbnailType::Thumbnail,
     };
@@ -264,7 +266,7 @@ mod tests {
         let groups = [
             PHOTOS,
             Group {
-                generation: 2,
+                generation: Generation(2),
                 ..PHOTOS
             },
             Group {

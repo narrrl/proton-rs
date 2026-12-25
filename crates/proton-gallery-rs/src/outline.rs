@@ -290,7 +290,6 @@ fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Catalog;
 
     /// Sorting the whole library cost more than reading it.
     #[tokio::test]
