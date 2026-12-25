@@ -4,6 +4,48 @@ All notable changes to this workspace are documented here. The format follows
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the crates
 follow semantic versioning.
 
+## Unreleased
+
+## proton-sdk 0.19 - 2026-12-25
+
+proton-gallery-app-rs 0.7.0, proton-gallery-drive-rs 0.7.0, proton-gallery-rs
+0.3.2, proton-auth-rs 0.8.0, proton-media-rs 0.8.0 and proton-drive-tree-rs 0.7.0.
+They need `proton-sdk` and `proton-drive-rs` 0.19.
+
+### Added
+
+- **A poll says when a volume is closed to the account** (proton-drive-tree-rs).
+  `changes::Poll::access_lost` is set when a share ended or the volume is gone.
+  `gap` is set with it, so a caller that knows only `gap` keeps working, but it
+  would read the tree again on every poll.
+- **Photo sizes from the timeline's details** (proton-gallery-app-rs). Reading
+  places now also remembers the width and height a photo's uploader stated, so the
+  grid can give a photo its shape before its picture is loaded.
+
+### Changed
+
+- **Thumbnails a grid asks for together are fetched together**
+  (proton-gallery-app-rs). `App::thumbnail` waits 8 ms for other tiles and asks for
+  up to 60 pictures at once, so the details and addresses of a screen of photos take
+  two requests instead of two per photo. Each tile still gets its own picture as soon
+  as it is there, or its own error.
+- **The timeline opens faster** (proton-gallery-rs). `Catalog::timeline_outline` and
+  its filtered forms read Proton's photos and the phone's in the order of their index
+  instead of sorting them all, and look for hidden albums only if there are any. A
+  library of 12,000 photos took 490 ms, now 190 ms.
+- **Breaking:** proton-sdk 0.19, whose types are part of the interface of all of these
+  except proton-gallery-rs.
+- **Breaking:** `changes::Poll` has a new public field, `access_lost`
+  (proton-drive-tree-rs).
+
+### Fixed
+
+- **One closed volume no longer stops or repeats the gallery check**
+  (proton-gallery-app-rs). The other volumes are still checked, and the closed one
+  no longer asks for a full refresh each time.
+- **Losing access to the Photos volume is reported** (proton-gallery-app-rs)
+  instead of starting a full scan that cannot succeed. The library stays as it is.
+
 ## proton-gallery-rs 0.3.1 - 2026-12-24
 
 ### Added

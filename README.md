@@ -3,8 +3,11 @@
 Shared building blocks for the Proton Drive app family built on
 [proton-sdk-rs](https://github.com/narrrl/proton-sdk-rs):
 [proton-drive-linux](https://github.com/narrrl/proton-drive-linux),
-[Proton Gallery](https://github.com/narrrl/proton-gallery) and
-[Proton Stream](https://github.com/narrrl/proton-stream).
+[Proton Gallery](https://github.com/narrrl/proton-gallery),
+[Proton Stream](https://github.com/narrrl/proton-stream),
+[Proton Read](https://github.com/narrrl/proton-read),
+[Proton Sift](https://github.com/narrrl/proton-sift) and
+[Tsukai](https://github.com/narrrl/tsukai).
 
 proton-sdk-rs stays a pure port of Proton's API. Everything an *app* needs on
 top of it — a local catalog, sync services, caches, shared UI tokens — lives
@@ -21,6 +24,28 @@ of git revisions of each other.
 | `proton-media-rs` | Media plumbing: block range maps, single-flight fetches, a crash-safe byte-budgeted disk block cache, seekable cached byte streams |
 | `proton-drive-tree-rs` | Drive folder trees: one surface over public links and account folders, a parallel retrying cycle-safe walk, and the event feed read as "which crawled trees changed" |
 | `proton-map-rs` | Offline vector basemap: PMTiles reader, vector tile decoder, anti-aliased raster tile renderer with light and dark styles and town labels, tile cache. `tools/basemap` builds the archive from Natural Earth and GeoNames |
+
+```mermaid
+graph TD
+    APP["proton-gallery-app-rs"] --> GD["proton-gallery-drive-rs"]
+    APP --> TREE["proton-drive-tree-rs"]
+    GD --> TREE
+    GD --> G["proton-gallery-rs"]
+    GD --> AUTH["proton-auth-rs"]
+    G --> BASE["proton-base-rs"]
+    TREE --> SDK["proton-drive-rs, proton-sdk"]
+    AUTH -.->|feature session| SDK
+    MEDIA["proton-media-rs"] -.->|feature drive| SDK
+    MAP["proton-map-rs"]
+```
+
+| App | Uses |
+|---|---|
+| proton-drive-linux | auth, base, media, map, gallery, gallery-drive, gallery-app |
+| Proton Gallery | auth, media, map, gallery, gallery-drive, gallery-app |
+| Proton Stream | auth, base, media, drive-tree |
+| Proton Read | auth, base, media, drive-tree |
+| Proton Sift, Tsukai | auth, base, drive-tree |
 
 Depend on the crates you use. The umbrella crate `proton-rs`, which re-exported
 the others behind features, is deprecated and gets no more versions.

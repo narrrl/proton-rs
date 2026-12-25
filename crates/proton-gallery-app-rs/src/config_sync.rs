@@ -244,6 +244,13 @@ impl App {
                     let poll = changes::poll(&account.drive, &scope, cursor.as_ref())
                         .await
                         .map_err(remote("Couldn’t check for Gallery updates."))?;
+                    // One closed volume must not cost the others their check,
+                    // nor ask for a full refresh every time.
+                    if poll.access_lost {
+                        tracing::warn!("A volume’s change feed is closed to this account");
+                        next.insert(volume, poll.cursor.as_str().to_owned());
+                        continue;
+                    }
                     changed |= !poll.is_quiet();
                     next.insert(volume, poll.cursor.as_str().to_owned());
                     // A first poll only seeds the cursor: what it would have
@@ -729,6 +736,7 @@ mod drive_gallery_changes {
                 removed: false,
             }],
             gap,
+            access_lost: false,
         }
     }
 

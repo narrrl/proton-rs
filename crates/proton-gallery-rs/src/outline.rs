@@ -102,13 +102,7 @@ impl Catalog {
         account: Option<AccountId>,
         filter: OutlineFilter,
     ) -> Result<Vec<OutlineEntry>> {
-        let filter = filter_clause(&filter, true);
-        let sql = format!(
-            "SELECT m.account,m.volume,m.node,m.sort_time,s.width,s.height FROM memberships m
-             LEFT JOIN media_shapes s ON (s.account,s.volume,s.node)=(m.account,m.volume,m.node)
-             WHERE ({VISIBLE}) {filter}
-             ORDER BY m.sort_time DESC,m.account DESC,m.volume DESC,m.node DESC LIMIT ?3"
-        );
+        let sql = timeline_sql(&filter);
         let values = vec![
             photos.map_or(Value::Null, |s| s.as_str().to_owned().into()),
             account.map_or(Value::Null, |a| a.as_str().to_owned().into()),
@@ -195,6 +189,27 @@ impl Catalog {
     }
 }
 
+/// The query of the Photos timeline: ?1 is the Photos source, ?2 the account,
+/// ?3 the limit.
+///
+/// Proton's photos and the phone's are read as two lists, each in the order of
+/// its index, and merged. One query over both would have to sort them all.
+fn timeline_sql(filter: &OutlineFilter) -> String {
+    let filter = filter_clause(filter, true);
+    let part = |source: &str| {
+        format!(
+            "SELECT m.account,m.volume,m.node,m.sort_time,s.width,s.height FROM memberships m
+             LEFT JOIN media_shapes s ON (s.account,s.volume,s.node)=(m.account,m.volume,m.node)
+             WHERE {source} AND ({VISIBLE}) {filter}"
+        )
+    };
+    format!(
+        "{} UNION ALL {} ORDER BY 4 DESC,1 DESC,2 DESC,3 DESC LIMIT ?3",
+        part("m.source=?1"),
+        part("m.source='phone' AND m.source IS NOT ?1"),
+    )
+}
+
 /// The SQL conditions of `filter` over membership `m` and shape `s`. Only
 /// fixed text, never a value from outside. `timeline` allows the storage
 /// filter, which only the Photos timeline mixes.
@@ -270,4 +285,28 @@ fn read(
         });
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sorting the whole library cost more than reading it.
+    #[tokio::test]
+    async fn the_timeline_is_read_in_order_and_not_sorted() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(dir.path().join("catalog.db")).await.unwrap();
+        for favorites in [false, true] {
+            let sql = timeline_sql(&OutlineFilter::favorites(favorites));
+            let plan = catalog
+                .run(move |conn| {
+                    let mut plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let steps = plan.query_map(["photos", "account", "10"], |r| r.get(3))?;
+                    Ok(steps.collect::<std::result::Result<Vec<String>, _>>()?)
+                })
+                .await
+                .unwrap();
+            assert!(!plan.iter().any(|s| s.contains("TEMP B-TREE")), "{plan:?}");
+        }
+    }
 }

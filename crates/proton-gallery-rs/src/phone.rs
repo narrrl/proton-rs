@@ -117,7 +117,8 @@ pub struct PhoneEntry {
 /// never shows every photo twice during the first check.
 ///
 /// Media in a hidden album is left out too (see [`NOT_HIDDEN`]), and so is a
-/// phone item whose Proton copy is in one.
+/// phone item whose Proton copy is in one. Most catalogs hide no album, and
+/// then neither is looked up for any media.
 pub(crate) const VISIBLE: &str = "((m.source=?1 OR (m.source='phone' AND NOT EXISTS(
     SELECT 1 FROM phone_backup b WHERE b.account=?2 AND b.node=m.node AND (
         (b.state='backed_up' AND EXISTS(SELECT 1 FROM memberships r
@@ -128,12 +129,13 @@ pub(crate) const VISIBLE: &str = "((m.source=?1 OR (m.source='phone' AND NOT EXI
         AND NOT EXISTS(SELECT 1 FROM phone_backup b WHERE b.account=?2 AND b.node=m.node)
         AND EXISTS(SELECT 1 FROM memberships r
             WHERE r.source=?1 AND r.sort_name=m.sort_name))))
-    AND NOT EXISTS(SELECT 1 FROM memberships h JOIN album_settings s ON s.source=h.source
+    AND (NOT EXISTS(SELECT 1 FROM album_settings WHERE hidden=1) OR (
+    NOT EXISTS(SELECT 1 FROM memberships h JOIN album_settings s ON s.source=h.source
         WHERE s.hidden=1 AND h.source<>m.source AND (h.account,h.volume,h.node)=(m.account,m.volume,m.node))
     AND NOT (m.source='phone' AND EXISTS(SELECT 1 FROM phone_backup b
         JOIN memberships h ON (h.account,h.volume,h.node)=(b.account,b.remote_volume,b.remote_node)
         JOIN album_settings s ON s.source=h.source
-        WHERE b.account=?2 AND b.node=m.node AND b.state='backed_up' AND s.hidden=1 AND h.source IS NOT ?1)))";
+        WHERE b.account=?2 AND b.node=m.node AND b.state='backed_up' AND s.hidden=1 AND h.source IS NOT ?1)))))";
 
 /// Whether the media `alias` names is in no hidden album. Hidden albums are a
 /// choice made on this phone: Proton cannot hide photos, so the albums stay

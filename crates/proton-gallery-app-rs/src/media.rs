@@ -164,13 +164,31 @@ impl App {
             return Ok(None);
         }
         let uid = proton_gallery_drive_rs::node_uid(key);
+        let drive = account.drive.clone();
+        let photos = proton_drive_rs::ProtonPhotosClient::from_drive_client;
         let download = async {
-            if in_photos {
-                proton_drive_rs::ProtonPhotosClient::from_drive_client(account.drive.clone())
-                    .download_thumbnail(&uid, kind)
-                    .await
-            } else {
-                account.drive.download_thumbnail(&uid, kind).await
+            match kind {
+                // A grid asks for many at once.
+                proton_drive_rs::ThumbnailType::Thumbnail => {
+                    let group = crate::thumbnail_batches::Group {
+                        generation,
+                        in_photos,
+                        kind,
+                    };
+                    let fetch = move |uids: Vec<_>, deliver| async move {
+                        if in_photos {
+                            photos(drive)
+                                .enumerate_thumbnails_with(&uids, kind, deliver)
+                                .await;
+                        } else {
+                            drive.enumerate_thumbnails_with(&uids, kind, deliver).await;
+                        }
+                    };
+                    self.thumbnail_batches.get(group, uid, fetch).await
+                }
+                // A viewer asks for one, and should not wait for others.
+                _ if in_photos => photos(drive).download_thumbnail(&uid, kind).await,
+                _ => drive.download_thumbnail(&uid, kind).await,
             }
         };
         let bytes = tokio::select! { biased;

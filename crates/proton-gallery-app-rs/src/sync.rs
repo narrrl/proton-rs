@@ -381,7 +381,15 @@ impl App {
                     is_trashed,
                     ..
                 } => (node_uid, *is_trashed),
-                DriveEvent::ContinuityLost { .. } | DriveEvent::ScopeAccessLost { .. } => {
+                // Nothing can be read there any more. The checkpoint stays, and
+                // so does the library: a refused request is no proof that the
+                // photos are gone.
+                DriveEvent::ScopeAccessLost { .. } => {
+                    return Err(Error::message(
+                        "Proton no longer gives this account access to its Photos volume.",
+                    ));
+                }
+                DriveEvent::ContinuityLost { .. } => {
                     self.thumbnail_absence().clear();
                     gap = true;
                     continue;
