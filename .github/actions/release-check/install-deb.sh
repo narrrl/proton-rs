@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# install-deb.sh <folder> <version>: installs each .deb in the folder in a clean
-# Ubuntu container, and checks its version and that its programs find their
-# libraries. Does nothing for a release without a .deb.
+# install-deb.sh <folder> <version>: installs each .deb in the folder that is
+# for this machine's architecture in a clean Ubuntu container, and checks its
+# version and that its programs find their libraries. Does nothing for a release
+# without a .deb. A release for several architectures runs this on each.
 set -euo pipefail
 
 directory=$(realpath "$1") version=$2
@@ -12,7 +13,15 @@ if [ ${#debs[@]} = 0 ]; then
   exit 0
 fi
 
+host=$(dpkg --print-architecture)
+installed=0
 for deb in "${debs[@]}"; do
+  arch=$(dpkg-deb --field "$deb" Architecture)
+  if [ "$arch" != "$host" ] && [ "$arch" != all ]; then
+    echo "$(basename "$deb") is for $arch, not checked on $host"
+    continue
+  fi
+  installed=$((installed + 1))
   docker run --rm --volume "$directory:/release:ro" --env VERSION="$version" \
     --env DEB="/release/$(basename "$deb")" ubuntu:24.04 bash -euc '
       export DEBIAN_FRONTEND=noninteractive
@@ -35,3 +44,8 @@ for deb in "${debs[@]}"; do
       echo "$package $installed installs, with" $programs
     '
 done
+
+if [ "$installed" = 0 ]; then
+  echo "::error::no .deb of this release is for $host"
+  exit 1
+fi
