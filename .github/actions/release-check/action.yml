@@ -1,0 +1,39 @@
+# Checks a published release the way a user would: downloads every file, checks
+# it against SHA256SUMS and against the record of where it was built, and
+# installs the .deb in a clean Ubuntu. Runs in a job of its own after the
+# release is published, on ubuntu-24.04, and needs `contents: read` and
+# `attestations: read`.
+name: Release check
+description: Downloads a published release, verifies every file and installs the .deb.
+
+inputs:
+  tag:
+    description: Tag of the release, such as v2.1.0.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Download the release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release"
+        ls -l "$RUNNER_TEMP/release"
+
+    - name: Verify the files
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        "$GITHUB_ACTION_PATH/verify.sh" "$RUNNER_TEMP/release" "$GITHUB_REPOSITORY" "refs/tags/$TAG"
+
+    - name: Install the .deb in a clean Ubuntu
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+      run: |
+        "$GITHUB_ACTION_PATH/install-deb.sh" "$RUNNER_TEMP/release" "${TAG#v}"

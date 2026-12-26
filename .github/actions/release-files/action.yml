@@ -1,0 +1,46 @@
+# Prepares the files of a release so that a user can check them. Every app of
+# the suite uses this in the job that publishes, right before the upload.
+#
+# It adds a list of the crates in the build (`<name>-<version>-sbom.cdx.json`,
+# CycloneDX) and `SHA256SUMS`, and records for each file that this workflow
+# built it. `gh attestation verify <file> --repo <repo>` checks that record.
+#
+# The job needs `id-token: write` and `attestations: write`, and a checkout of
+# the tag. Callers pin a commit, because the job may write to the release.
+name: Release files
+description: Adds an SBOM and checksums to the files of a release, and attests where they were built.
+
+inputs:
+  directory:
+    description: Folder that holds the files of the release and nothing else.
+    required: true
+  name:
+    description: Name of the app, as its files are named, such as proton-sift.
+    required: true
+  version:
+    description: Version of the release, such as 2.1.0 or v2.1.0.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: SBOM and checksums
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+        NAME: ${{ inputs.name }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        version="${VERSION#v}"
+        python3 "$GITHUB_ACTION_PATH/sbom.py" Cargo.lock "$NAME" "$version" \
+          > "$DIRECTORY/$NAME-$version-sbom.cdx.json"
+        cd "$DIRECTORY"
+        rm -f SHA256SUMS
+        sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+        mv "$RUNNER_TEMP/SHA256SUMS" .
+        cat SHA256SUMS
+
+    - name: Attest where the files were built
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-path: ${{ inputs.directory }}/*

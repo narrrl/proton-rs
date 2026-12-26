@@ -1,0 +1,40 @@
+# Tries the actions that the apps publish their releases with, on a small file:
+# makes the SBOM and the checksums, attests the files, and checks them the way
+# the apps check a published release.
+name: Release actions
+
+on:
+  pull_request:
+    paths: ['.github/actions/**', '.github/workflows/release-actions.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    name: Attest and verify
+    # A fork's pull request gets no token to attest with.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: A file to release
+        run: |
+          mkdir files
+          echo "test of the release actions, run $GITHUB_RUN_ID" > files/release-actions-test.txt
+      - uses: ./.github/actions/release-files
+        with:
+          directory: files
+          name: release-actions-test
+          version: v0.0.0
+      - name: Verify them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jq -e '.components | length > 100' files/release-actions-test-0.0.0-sbom.cdx.json
+          .github/actions/release-check/verify.sh files "$GITHUB_REPOSITORY" "$GITHUB_REF"

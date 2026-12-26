@@ -79,6 +79,16 @@ proton-drive-tree-rs = { path = "proton-rs/crates/proton-drive-tree-rs" }
 proton-map-rs = { path = "proton-rs/crates/proton-map-rs" }
 ```
 
+## Shared release steps
+
+The apps of the suite publish with the same steps, which live here. Each app pins a commit of them.
+
+| Step | What it does |
+|---|---|
+| [`release-files`](.github/actions/release-files/action.yml) | Adds a list of the crates in the build (CycloneDX) and `SHA256SUMS` to the files of a release, and records on GitHub that the app's workflow built them |
+| [`release-check`](.github/actions/release-check/action.yml) | Downloads the published release, verifies every file and installs the `.deb` in a clean Ubuntu |
+| [`aur-publish.yml`](.github/workflows/aur-publish.yml) | Publishes the AUR packages |
+
 ## Performance
 
 Proton round trips are slow; the apps feel fast because of the local catalog
