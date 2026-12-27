@@ -6,6 +6,25 @@ follow semantic versioning.
 
 ## Unreleased
 
+## proton-sdk 0.20 - 2026-12-27
+
+proton-gallery-app-rs 0.8.0, proton-gallery-drive-rs 0.8.0, proton-auth-rs 0.9.0,
+proton-media-rs 0.9.0 and proton-drive-tree-rs 0.8.0. They need `proton-sdk` and
+`proton-drive-rs` 0.20.
+
+### Security
+
+- **Content its author did not sign is refused.** proton-sdk 0.20 checks the author's
+  signature before any content is handed out, also when only a part of a file is read. A
+  photo or video that fails gives an error (`ProtonError::Integrity`), and so does one
+  without a signature.
+
+### Changed
+
+- **Breaking:** proton-sdk 0.20, whose types are part of the interface of all of these.
+- The first bytes of a file over 200 MB take longer, as its whole list of blocks is read
+  first.
+
 ## proton-sdk 0.19 - 2026-12-25
 
 proton-gallery-app-rs 0.7.0, proton-gallery-drive-rs 0.7.0, proton-gallery-rs
